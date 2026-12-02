@@ -1,9 +1,15 @@
 // Plate: Spike-timing dependent plasticity (SimpleSTDP).
-// Live mode (AMENDMENT 4): the model is stepped each frame like an oscilloscope.
-// Hero (AMENDMENT 5): pre neuron -> axon -> synapse -> post neuron; halo = trace,
-// synapse thickness = weight, a spike dot on each firing, a +dw/-dw burst on each
-// pairing, and the matching point of the STDP window curve lit up.
+// Live mode: the model is stepped each frame like an oscilloscope.
+// Hero: a "pairing timeline" — two lanes (pre top, post bottom) over a
+// ±60 ms window around the current pairing, a moving time cursor, a spike
+// tick on each lane, each neuron's real trace drawn under its lane, an
+// explicit Δt double-arrow, the read-out point (a spike reads the OTHER
+// neuron's trace) with the real numbers, and a synapse bar whose thickness
+// and opacity follow the weight. The quiet gap between pairings is
+// fast-forwarded. A "Sweep Δt" toggle builds the STDP window from measured
+// Δw dots (the classic Bi & Poo 1998 experiment).
 import * as M from '../js/models/plasticity.js';
+import * as P from '../js/models/stdp-pairing.js';
 import * as A from '../js/anim.js';
 
 export const meta = {
@@ -13,54 +19,66 @@ export const meta = {
   source: 'conex/behaviors/synapses/learning.py',
 };
 
-// Simulate the pre trace after a single pre spike at t=0 (for the window curve).
-function preTraceAfterSpike(tau_s, dt, steps) {
-  let tr = 0;
-  const out = [0];
-  for (let t = 0; t < steps; t++) {
-    tr = M.stepTrace(tr, t === 0 ? 1 : 0, { tau_s, dt });
-    out.push(tr);
-  }
-  return out;
-}
-
 export function mount(root, ui) {
   const { controls, figures, notes } = ui.layout(root);
   const state = {
     a_plus: 0.01, a_minus: 0.0105, tau_s: 10,
     w_min: 0, w_max: 1, w0: 0.5, bound: 'no_bound', offset: 10, window: 60,
+    sweep: false,
   };
   const DT = 1; // ms of model time per step
   const PERIOD = 200; // ms between pairings, >> tau_s, so each pairing is isolated
+  const WIN = P.PAIR_WINDOW_MS; // ±60 ms window around each pairing
+  const PRE_ROLL = PERIOD - WIN; // pre-roll to the first window start (140 ms)
 
-  ui.tryThis(figures, 'Try this: change the post offset and watch the weight rise (pre first) or fall (post first).');
+  ui.tryThis(figures, 'Try this: change the post offset and watch the weight rise (pre first) or fall (post first). Turn on <b>Sweep Δt</b> to build the STDP window from measured Δw dots.');
 
   const hero = ui.hero(figures, { height: 300 });
   const tracePlot = ui.plot(figures, { height: 200, xLabel: 'time', xUnit: 'ms', yLabel: 'trace / weight', yUnit: 'a.u.' });
   const weightPlot = ui.plot(figures, { height: 160, xLabel: 'time', xUnit: 's', yLabel: 'weight', yUnit: 'a.u.' });
   const windowPlot = ui.plot(figures, { height: 200, xLabel: 'delta t', xUnit: 'ms', yLabel: 'dw', yUnit: 'a.u.' });
 
-  // Live model state (one dt per step).
+  // Live model state (one dt per step). hist[i].t === i (stepped from t=0).
   let t = 0;
   let preT = 0, postT = 0, w = state.w0;
-  let lastPre = -1, lastPost = -1;
-  const ring = []; // {t, preT, postT, w, preS, postS, dw}
-  const run = []; // every step since start: {t, w} (no trim) for the whole-run weight plot
+  const hist = []; // every step since start: {t, preT, postT, w, preS, postS, dw}
   let windowBase = null; // [[deltaT, unbounded dw], ...]
+  let sweepDots = []; // [{dt, dw}] measured in sweep mode
+  let ff = false; // fast-forwarding through the quiet gap
 
   function computeWindowBase() {
     const maxT = 60;
-    const pre = preTraceAfterSpike(state.tau_s, DT, maxT);
-    const post = preTraceAfterSpike(state.tau_s, DT, maxT);
     windowBase = [];
     for (let d = -maxT; d <= maxT; d++) {
-      const dw = d >= 0 ? pre[d] * state.a_plus : -post[-d] * state.a_minus;
-      windowBase.push([d, dw]);
+      windowBase.push([d, P.analyticDwAtOffset(d, { a_plus: state.a_plus, a_minus: state.a_minus, tau_s: state.tau_s, dt: DT })]);
     }
   }
 
+  // In sweep mode the post spike of pairing j (pre at j*PERIOD) is at
+  // j*PERIOD + sweepOffsetAt(j). Return the pre/post spikes at model time t and
+  // the offset of the pairing whose SECOND spike (the one that reads the other
+  // trace) lands at t, or null.
+  function sweepSpikesAt(t) {
+    const preS = t % PERIOD === 0 ? 1 : 0;
+    let postS = 0, secondOffset = null;
+    for (let j = Math.floor((t - 40) / PERIOD); j <= Math.floor((t + 40) / PERIOD); j++) {
+      if (j < 0) continue;
+      const off = P.sweepOffsetAt(j);
+      if (j * PERIOD + off === t) postS = 1;
+      if (j * PERIOD + Math.max(0, off) === t) secondOffset = off;
+    }
+    return { preS, postS, secondOffset };
+  }
+
   function step() {
-    const { pre: preS, post: postS } = M.stdpPairingSpikes(t, { period: PERIOD, offset: state.offset });
+    let preS, postS, secondOffset = null;
+    if (state.sweep) {
+      const s = sweepSpikesAt(t);
+      preS = s.preS; postS = s.postS; secondOffset = s.secondOffset;
+    } else {
+      const s = M.stdpPairingSpikes(t, { period: PERIOD, offset: state.offset });
+      preS = s.pre; postS = s.post;
+    }
     preT = M.stepTrace(preT, preS, { tau_s: state.tau_s, dt: DT });
     postT = M.stepTrace(postT, postS, { tau_s: state.tau_s, dt: DT });
     const dw = M.stdpDw({
@@ -69,109 +87,279 @@ export function mount(root, ui) {
       positive_bound: state.bound, negative_bound: state.bound,
     })[0];
     w += dw;
-    if (preS) lastPre = t;
-    if (postS) lastPost = t;
-    ring.push({ t, preT, postT, w, preS, postS, dw });
-    run.push({ t, w });
+    hist.push({ t, preT, postT, w, preS, postS, dw });
+    // In sweep mode the second spike's dw is the measured Δw for that offset.
+    if (state.sweep && secondOffset !== null && Math.abs(dw) > 1e-6) sweepDots.push({ dt: secondOffset, dw });
     t += DT;
-    while (ring.length && ring[0].t < t - state.window) ring.shift();
   }
 
   function reset() {
-    t = 0; preT = 0; postT = 0; w = state.w0; lastPre = -1; lastPost = -1; ring.length = 0; run.length = 0;
+    t = 0; preT = 0; postT = 0; w = state.w0; hist.length = 0; sweepDots.length = 0;
   }
 
-  // The neuron diagram + a compact STDP window curve with the lit point.
+  // Advance the model to the model time that corresponds to real playback time
+  // rt (ms). modelTimeFromReal is continuous and strictly increasing, so the
+  // slow window and the fast-forwarded gap never skip or repeat a step.
+  function advanceTo(rt) {
+    const target = Math.floor(P.modelTimeFromReal(rt, { period: PERIOD }));
+    while (t < target) step();
+  }
+
+  // The pairing timeline state for the hero at the current model time.
+  function timeline() {
+    const center = P.activePairingCenter(t, { period: PERIOD, windowMs: WIN });
+    const j = center / PERIOD; // pairing index (pre at j*PERIOD)
+    const off = state.sweep ? P.sweepOffsetAt(j) : state.offset;
+    return P.pairingTimelineState(t, hist, { center, offset: off, windowMs: WIN });
+  }
+
+  // A two-line label in a light background box, top-left at (bx, by).
+  function labelBox(bx, by, lines, color, dim, muted) {
+    const ctx = hero.ctx;
+    ctx.font = '13px system-ui, sans-serif';
+    const pad = 6, lh = 17;
+    let wMax = 0;
+    for (const ln of lines) wMax = Math.max(wMax, ctx.measureText(ln).width);
+    const bw = wMax + pad * 2, bh = lines.length * lh + pad * 2;
+    bx = Math.max(6, Math.min(hero.width - bw - 6, bx));
+    by = Math.max(6, Math.min(hero.height - bh - 6, by));
+    ctx.save();
+    if (dim) ctx.globalAlpha = 0.45;
+    ctx.fillStyle = ui.color('paper');
+    ctx.strokeStyle = muted; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect ? ctx.roundRect(bx, by, bw, bh, 4) : ctx.rect(bx, by, bw, bh);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    lines.forEach((ln, i) => ctx.fillText(ln, bx + pad, by + pad + i * lh));
+    ctx.restore();
+  }
+
   function drawHero() {
     const ctx = hero.ctx, W = hero.width, H = hero.height;
     const c1 = ui.color('c1'), c2 = ui.color('c2'), c3 = ui.color('c3');
+    const c4 = ui.color('c4'), c5 = ui.color('c5');
     const ink = ui.color('ink'), muted = ui.color('muted');
     ctx.clearRect(0, 0, W, H);
-    const last = ring.length ? ring[ring.length - 1] : { preT: 0, postT: 0, w, preS: 0, postS: 0, dw: 0 };
+    const tl = timeline();
+    if (!tl) return;
+    const { preT: preSpikeT, postT: postSpikeT, dt, windowStart, windowEnd, readout } = tl;
+    const span = windowEnd - windowStart;
+    // left margin holds the neuron circles + synapse; the time axis starts after it
+    const mL = 110, mR = 14;
+    const sx = (tt) => mL + ((tt - windowStart) / span) * (W - mL - mR);
+    const inWin = (tt) => tt >= windowStart && tt <= windowEnd;
 
-    // --- neuron diagram (top) ---
-    const cy = H * 0.32, r = 18;
-    const preX = W * 0.15, postX = W * 0.85, synX = W * 0.5;
-    // axon
-    ctx.strokeStyle = muted; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(preX + r, cy); ctx.lineTo(postX - r, cy); ctx.stroke();
-    // synapse: thickness = weight
-    const sw = A.stdpSynapsePx(last.w, state.w_min, state.w_max);
-    ctx.fillStyle = c3; // weight = ochre (AMENDMENT 5: one colour per quantity)
-    ctx.fillRect(synX - sw / 2, cy - 22, sw, 44);
-    // neurons with a halo whose brightness is the trace
-    const neuron = (x, color, halo) => {
-      ctx.save();
-      ctx.shadowColor = color; ctx.shadowBlur = 6 + 26 * halo;
-      ctx.fillStyle = color;
-      ctx.beginPath(); ctx.arc(x, cy, r, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-    };
-    neuron(preX, c1, A.stdpHalo(last.preT));
-    neuron(postX, c2, A.stdpHalo(last.postT));
-    // spike pulses travelling along the axon (pre -> synapse, post -> synapse)
-    const TRAVEL = 15; // model ms a pulse takes to reach the synapse (~150 ms real at 1x)
-    const pulse = (fromX, t0, color) => {
-      const p = A.stdpSpikePulse(t - 1, t0, TRAVEL);
-      if (p === null) return;
-      const x = A.lerp(fromX, synX, p);
-      ctx.save(); ctx.shadowColor = color; ctx.shadowBlur = 12;
-      ctx.fillStyle = color; ctx.globalAlpha = 1 - p * 0.4;
-      ctx.beginPath(); ctx.arc(x, cy, 5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-    };
-    pulse(preX, lastPre, c1);
-    pulse(postX, lastPost, c2);
-    // +dw / -dw burst near the synapse
-    if (Math.abs(last.dw) > 1e-9) {
-      ctx.fillStyle = last.dw > 0 ? c1 : c2;
-      ctx.font = '12px ui-monospace, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-      ctx.fillText(`${last.dw > 0 ? '+' : ''}${last.dw.toFixed(4)}`, synX, cy - 26);
+    // lane geometry: line at y, trace band y+10 .. y+10+traceH
+    const preY = 70, postY = 150, traceH = 40;
+    const traceTop = (y) => y + 10, traceBot = (y) => y + 10 + traceH;
+    // the read-out box position: top-right when wide, at the bottom of the hero
+    // (below the axis) when narrow, where there is room for it
+    const narrow = W < 500;
+    const roBoxX = narrow ? mL : W - mR - 250;
+    const roBoxY = narrow ? hero.height - 52 : 34;
+
+    // --- cumulative readout (top); one line, smaller font when narrow ---
+    const dwTotal = w - state.w0;
+    const cumLabel = `w = ${P.fmt4(w)}   Δw since start = ${dwTotal >= 0 ? '+' : ''}${P.fmt4(dwTotal)}`;
+    ctx.fillStyle = ink; ctx.font = narrow ? '11px system-ui, sans-serif' : '13px system-ui, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(cumLabel, ui.fitText(ctx, cumLabel, mL, W, 'left'), 8);
+
+    // --- fast-forward label while skipping the quiet gap ---
+    if (ff) {
+      ctx.fillStyle = muted; ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+      ctx.fillText('fast-forward ⏩', W - mR, 8);
     }
-    // labels
+
+    // --- neuron circles + synapse in the left margin (out of the time axis) ---
+    const cx = 40, r = 9;
+    const sw = A.stdpSynapsePx(w, state.w_min, state.w_max);
+    const wFrac = state.w_max > state.w_min ? (w - state.w_min) / (state.w_max - state.w_min) : 0.5;
+    // synapse line between the circles: thickness + opacity follow w
+    ctx.save();
+    ctx.globalAlpha = 0.35 + 0.65 * Math.max(0, Math.min(1, wFrac));
+    ctx.fillStyle = c3;
+    ctx.fillRect(cx - sw / 2, preY, sw, postY - preY);
+    ctx.restore();
+    // circles
+    for (const [y, color, name] of [[preY, c1, 'pre'], [postY, c2, 'post']]) {
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.arc(cx, y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = ink; ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(name, cx + r + 5, y);
+    }
+    // "w = …" next to the synapse (4 s.f.)
     ctx.fillStyle = ink; ctx.font = '12px system-ui, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    ctx.fillText('pre', preX, cy + r + 4);
-    ctx.fillText('post', postX, cy + r + 4);
-    ctx.textBaseline = 'bottom';
-    const dwTotal = last.w - state.w0;
-    const wLabel = `w = ${last.w.toFixed(3)}   Δw = ${dwTotal >= 0 ? '+' : ''}${dwTotal.toFixed(3)} since start`;
-    ctx.fillText(wLabel, ui.fitText(ctx, wLabel, synX, W, 'center'), cy - 40);
-
-    // --- STDP window curve (bottom) with the lit point ---
-    const maxT = 60;
-    const wx0 = W * 0.2, wx1 = W * 0.8, wy0 = H * 0.62, wy1 = H * 0.9;
-    const b = (M.BOUNDS[state.bound] || M.noBound)(last.w, state.w_min, state.w_max);
-    let dwMax = 1e-6;
-    for (const p of windowBase) dwMax = Math.max(dwMax, Math.abs(p[1]) * b);
-    const sx = (d) => wx0 + ((d + maxT) / (2 * maxT)) * (wx1 - wx0);
-    const sy = (dw) => (wy0 + wy1) / 2 - (dw / dwMax) * ((wy1 - wy0) / 2);
-    ctx.strokeStyle = muted; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(sx(0), wy0); ctx.lineTo(sx(0), wy1); ctx.stroke(); // delta t = 0
-    ctx.strokeStyle = c1; ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    windowBase.forEach((p, i) => { const x = sx(p[0]), y = sy(p[1] * b); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-    ctx.stroke();
-    // the lit point for the current pairing: the offset, clamped to the curve
-    const d = Math.max(-maxT, Math.min(maxT, state.offset));
-    if (last.preS || last.postS) {
-      const dw = (d >= 0 ? windowBase[d + maxT][1] * state.a_plus : windowBase[d + maxT][1] * state.a_minus) * b;
-      ctx.save(); ctx.shadowColor = c2; ctx.shadowBlur = 12; ctx.fillStyle = c2;
-      ctx.beginPath(); ctx.arc(sx(d), sy(dw), 5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+    ctx.fillText(`w = ${P.fmt4(w)}`, cx, postY + r + 6);
+    // the Δw pop next to the synapse (c5 potentiate, c4 depress)
+    if (readout) {
+      const popAge = t - readout.t;
+      if (popAge < 40) {
+        ctx.fillStyle = readout.dw >= 0 ? c5 : c4;
+        ctx.font = '13px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.fillText(`${readout.dw >= 0 ? '+' : ''}${P.fmt4(readout.dw)}`, cx, preY - r - 4);
+      }
     }
+
+    // --- lanes + traces (real model values, up to the cursor) ---
+    const i0 = Math.max(0, Math.ceil(windowStart));
+    const i1 = Math.min(hist.length - 1, Math.floor(Math.min(windowEnd, t)));
+    const lane = (y, color, traceKey) => {
+      ctx.strokeStyle = muted; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(mL, y); ctx.lineTo(W - mR, y); ctx.stroke();
+      if (i1 >= i0) {
+        ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.85;
+        ctx.beginPath();
+        for (let i = i0; i <= i1; i++) {
+          const r = hist[i];
+          const x = sx(r.t), yy = traceTop(y) + (1 - r[traceKey]) * traceH;
+          i === i0 ? ctx.moveTo(x, yy) : ctx.lineTo(x, yy);
+        }
+        ctx.stroke(); ctx.globalAlpha = 1;
+      }
+    };
+    lane(preY, c1, 'preT');
+    lane(postY, c2, 'postT');
+
+    // --- upcoming spikes (before the pair arrives): faint dashed ticks + a top
+    // line naming what to expect ---
+    const upcomingTick = (spikeT, y, color) => {
+      if (spikeT <= t || !inWin(spikeT)) return;
+      const x = sx(spikeT);
+      ctx.save();
+      ctx.setLineDash([3, 3]); ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.5;
+      ctx.beginPath(); ctx.moveTo(x, y - 16); ctx.lineTo(x, traceBot(y)); ctx.stroke();
+      ctx.restore();
+    };
+    upcomingTick(preSpikeT, preY, c1);
+    upcomingTick(postSpikeT, postY, c2);
+    if (preSpikeT > t || postSpikeT > t) {
+      const parts = [];
+      if (preSpikeT > t) parts.push(`pre at ${preSpikeT} ms`);
+      if (postSpikeT > t) parts.push(`post at ${postSpikeT} ms`);
+      const upLabel = `next: ${parts.join(', ')}`;
+      ctx.fillStyle = muted; ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(upLabel, ui.fitText(ctx, upLabel, mL, W, 'left'), 26);
+    }
+
+    // --- spike ticks: the most visible thing on the lanes (full lane height, 3px) ---
+    const tick = (y, color, fired) => {
+      ctx.strokeStyle = color; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(sx(y === preY ? preSpikeT : postSpikeT), y - 16); ctx.lineTo(sx(y === preY ? preSpikeT : postSpikeT), traceBot(y)); ctx.stroke();
+    };
+    if (inWin(preSpikeT) && t >= preSpikeT) tick(preY, c1);
+    if (inWin(postSpikeT) && t >= postSpikeT) tick(postY, c2);
+
+    // --- Δt double-arrow between the two ticks, at the height between the lanes ---
+    const ay = (traceBot(preY) + postY) / 2;
+    if (inWin(preSpikeT) && inWin(postSpikeT) && preSpikeT !== postSpikeT) {
+      const x0 = sx(Math.min(preSpikeT, postSpikeT)), x1 = sx(Math.max(preSpikeT, postSpikeT));
+      ctx.strokeStyle = ink; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x0, ay); ctx.lineTo(x1, ay); ctx.stroke();
+      const dir = x1 > x0 ? 1 : -1;
+      for (const [x, s] of [[x0, -dir], [x1, dir]]) {
+        ctx.beginPath();
+        ctx.moveTo(x, ay); ctx.lineTo(x + 5 * s, ay - 3); ctx.moveTo(x, ay); ctx.lineTo(x + 5 * s, ay + 3);
+        ctx.stroke();
+      }
+    }
+    // --- read-out: the second spike reads the OTHER trace ---
+    const drawReadout = (ro, dim) => {
+      if (!ro || !inWin(ro.t)) return;
+      const rx = sx(ro.t);
+      const ry = ro.kind === 'post' ? preY : postY; // dot on the OTHER trace
+      const ryTrace = traceTop(ry) + (1 - ro.trace) * traceH;
+      ctx.save();
+      if (dim) ctx.globalAlpha = 0.45;
+      ctx.setLineDash([4, 3]); ctx.strokeStyle = ink; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(rx, preY - 16); ctx.lineTo(rx, traceBot(postY)); ctx.stroke();
+      ctx.restore();
+      ctx.save();
+      if (dim) ctx.globalAlpha = 0.45;
+      ctx.fillStyle = ro.kind === 'post' ? c1 : c2;
+      ctx.beginPath(); ctx.arc(rx, ryTrace, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      let l1, l2;
+      if (ro.kind === 'post') {
+        l1 = `post spike reads pre_trace = ${P.fmt4(ro.trace)}`;
+        l2 = `Δw = a+·${P.fmt4(ro.trace)} = ${ro.dw >= 0 ? '+' : ''}${P.fmt4(ro.dw)}`;
+      } else if (ro.kind === 'pre') {
+        l1 = `pre spike reads post_trace = ${P.fmt4(ro.trace)}`;
+        l2 = `Δw = −a−·${P.fmt4(ro.trace)} = ${P.fmt4(ro.dw)}`;
+      } else {
+        l1 = 'pre and post fire together';
+        l2 = `Δw = ${ro.dw >= 0 ? '+' : ''}${P.fmt4(ro.dw)}`;
+      }
+      // fixed panel; the dot + dashed line point to it
+      labelBox(roBoxX, roBoxY, [l1, l2], ink, dim, muted);
+    };
+    // the previous pairing's readout, dimmed, until the current update arrives
+    // (its dot is out of the window, so it is shown as a fixed box, not at a dot)
+    if (!readout) {
+      const j = preSpikeT / PERIOD;
+      const prevCenter = preSpikeT - PERIOD;
+      const prevOff = state.sweep ? P.sweepOffsetAt(j - 1) : state.offset;
+      const prevRo = P.readoutAt(hist, prevCenter + Math.max(0, prevOff));
+      if (prevRo) {
+        let l1, l2;
+        if (prevRo.kind === 'post') {
+          l1 = `post spike read pre_trace = ${P.fmt4(prevRo.trace)}`;
+          l2 = `Δw = a+·${P.fmt4(prevRo.trace)} = ${prevRo.dw >= 0 ? '+' : ''}${P.fmt4(prevRo.dw)}`;
+        } else if (prevRo.kind === 'pre') {
+          l1 = `pre spike read post_trace = ${P.fmt4(prevRo.trace)}`;
+          l2 = `Δw = −a−·${P.fmt4(prevRo.trace)} = ${P.fmt4(prevRo.dw)}`;
+        } else {
+          l1 = 'pre and post fired together';
+          l2 = `Δw = ${prevRo.dw >= 0 ? '+' : ''}${P.fmt4(prevRo.dw)}`;
+        }
+        labelBox(roBoxX, roBoxY, [l1, l2], ink, true, muted);
+      }
+    }
+    if (readout) drawReadout(readout, false);
+
+    // Δt label in a light box, fully above the arrow (box bottom >= 4 px above
+    // the arrow line). Drawn after the read-out so it sits on top of the dashed
+    // line; horizontally clamped inside the plot.
+    const dtLabel = `Δt = t_post − t_pre = ${dt >= 0 ? '+' : ''}${dt} ms`;
+    ctx.font = '12px system-ui, sans-serif';
+    const dtW = ctx.measureText(dtLabel).width, dtPad = 5, dtH = 20;
+    const arrowMid = (sx(preSpikeT) + sx(postSpikeT)) / 2;
+    let dtCx = arrowMid;
+    if (readout && inWin(readout.t)) {
+      const lineX = sx(readout.t);
+      if (Math.abs(lineX - arrowMid) < dtW / 2 + 6) dtCx = lineX - dtW / 2 - 10; // clear of the line
+    }
+    dtCx = Math.max(mL + dtW / 2 + dtPad, Math.min(W - mR - dtW / 2 - dtPad, dtCx));
+    const dtBottom = ay - 4; // box bottom, 4 px above the arrow line
+    const dtBy = dtBottom - dtH;
+    ctx.fillStyle = ui.color('paper'); ctx.strokeStyle = muted; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect ? ctx.roundRect(dtCx - dtW / 2 - dtPad, dtBy, dtW + dtPad * 2, dtH, 4) : ctx.rect(dtCx - dtW / 2 - dtPad, dtBy, dtW + dtPad * 2, dtH);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(dtLabel, dtCx, dtBy + dtH / 2);
+
+    // --- x-axis: model time in the window ---
+    ctx.strokeStyle = muted; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(mL, traceBot(postY) + 10); ctx.lineTo(W - mR, traceBot(postY) + 10); ctx.stroke();
     ctx.fillStyle = muted; ctx.font = '10px ui-monospace, monospace';
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    ctx.fillText('STDP window: dw vs Δt = t_post − t_pre (ms)', (wx0 + wx1) / 2, wy1 + 2);
-    ctx.textAlign = 'center';
-    // Shorten the captions on narrow screens so the two halves do not overlap.
-    const narrow = W < 600;
-    const leftCap = narrow ? 'post first: LTD' : 'post first (depression)';
-    const rightCap = narrow ? 'pre first: LTP' : 'pre first (potentiation)';
-    ctx.fillText(leftCap, ui.fitText(ctx, leftCap, (wx0 + sx(0)) / 2, W, 'center'), wy1 + 14);
-    ctx.fillText(rightCap, ui.fitText(ctx, rightCap, (sx(0) + wx1) / 2, W, 'center'), wy1 + 14);
+    for (let d = Math.ceil(windowStart / 20) * 20; d <= windowEnd; d += 20) {
+      if (!inWin(d)) continue;
+      ctx.beginPath(); ctx.moveTo(sx(d), traceBot(postY) + 10); ctx.lineTo(sx(d), traceBot(postY) + 14); ctx.stroke();
+      ctx.fillText(String(d), sx(d), traceBot(postY) + 16);
+    }
+    ctx.fillText('time (ms)', ui.fitText(ctx, 'time (ms)', (mL + W - mR) / 2, W, 'center'), traceBot(postY) + 34);
   }
 
   function drawPlots() {
-    if (!ring.length) return;
+    if (!hist.length) return;
+    const ring = hist.slice(-state.window);
     const xs = ring.map((r) => r.t);
     let yMin = Infinity, yMax = -Infinity;
     for (const r of ring) {
@@ -185,20 +373,26 @@ export function mount(root, ui) {
       { x: xs, y: ring.map((r) => r.w), label: 'weight', color: 'c3' },
     ], { xRange: [t - state.window, t], yRange: [yMin, yMax * 1.05], hlines: [{ y: state.w_min, label: 'w_min' }, { y: state.w_max, label: 'w_max' }] });
     const b = (M.BOUNDS[state.bound] || M.noBound)(w, state.w_min, state.w_max);
-    windowPlot.draw([{ x: windowBase.map((p) => p[0]), y: windowBase.map((p) => p[1] * b), label: 'STDP window', color: 'c1' }], { xRange: [-60, 60], hlines: [{ y: 0, label: '0' }] });
+    const winSeries = [{ x: windowBase.map((p) => p[0]), y: windowBase.map((p) => p[1] * b), label: 'STDP window', color: 'c1' }];
+    if (state.sweep && sweepDots.length) {
+      winSeries.push({ x: sweepDots.map((d) => d.dt), y: sweepDots.map((d) => d.dw), label: 'measured Δw', color: 'c5', style: 'dots' });
+    }
+    windowPlot.draw(winSeries, { xRange: [-60, 60], hlines: [{ y: 0, label: '0' }] });
     // whole-run weight: every step since start, x in seconds, w0 as a dashed line
-    const runX = run.map((r) => r.t / 1000);
-    const runY = run.map((r) => r.w);
+    const runX = hist.map((r) => r.t / 1000);
+    const runY = hist.map((r) => r.w);
     let rMin = Math.min(state.w0, ...runY), rMax = Math.max(state.w0, ...runY);
     const rPad = Math.max(0.002, (rMax - rMin) * 0.15);
     weightPlot.draw([{ x: runX, y: runY, label: 'weight', color: 'c3' }], { xRange: [0, Math.max(0.5, t / 1000)], yRange: [rMin - rPad, rMax + rPad], hlines: [{ y: state.w0, label: 'w0' }] });
   }
 
-  function onFrame() {
+  function onFrame(rt) {
+    ff = P.playbackPhase(rt, { period: PERIOD }) === 'gap';
+    advanceTo(rt);
     drawHero();
     drawPlots();
-    const last = ring.length ? ring[ring.length - 1] : { preS: 0, postS: 0, dw: 0 };
-    hero.narration(A.stdpNarration(last));
+    const tl = timeline();
+    hero.narration(tl ? P.pairingNarration(tl) : 'waiting for the next pairing');
   }
 
   const sec = ui.section(controls, 'STDP rule');
@@ -209,30 +403,36 @@ export function mount(root, ui) {
   const cOffset = ui.slider(sec, { key: 'offset', label: 'post offset (t_post − t_pre)', unit: 'ms', min: -40, max: 40, step: 5, value: state.offset, onInput: (v) => { state.offset = v; } });
   const cWindow = ui.slider(sec, { key: 'window', label: 'rolling window', unit: 'ms', min: 20, max: 120, step: 10, value: state.window, onInput: (v) => { state.window = v; } });
   const cBound = ui.select(sec, { key: 'bound', label: 'bound', value: state.bound, options: [{ value: 'no_bound', label: 'no_bound' }, { value: 'hard_bound', label: 'hard_bound' }, { value: 'soft_bound', label: 'soft_bound' }], onInput: (v) => { state.bound = v; } });
+  const cSweep = ui.toggle(sec, { key: 'sweep', label: 'Sweep Δt (−40…+40 ms, 5 ms steps)', value: state.sweep, onInput: (v) => { state.sweep = v; liveHandle && liveHandle.reset(); } });
 
-  // A URL hash (e.g. #offset=-10) is applied to the controls above via control.set,
-  // which updates the display but not the plate's state. Sync state from the
-  // controls so the model matches the restored values, then restart the run.
+  // A URL hash (e.g. #offset=-10&sweep=1) is applied to the controls above via
+  // control.set, which updates the display but not the plate's state. Sync
+  // state from the controls so the model matches the restored values, then
+  // restart the run.
   state.a_plus = cAPlus.get(); state.a_minus = cAMinus.get(); state.tau_s = cTau.get();
   state.w0 = cW0.get(); state.offset = cOffset.get(); state.window = cWindow.get();
-  state.bound = cBound.get();
+  state.bound = cBound.get(); state.sweep = cSweep.get();
   computeWindowBase();
   reset();
-  for (let i = 0; i < state.window / DT; i++) step();
-  onFrame();
+  for (let i = 0; i < PRE_ROLL / DT; i++) step();
+  onFrame(0);
 
   let liveHandle = null;
+  // The live runner's own clock is REAL playback time (modelPerSecond = 1000,
+  // dt = 1 ms -> one no-op step per real ms). onFrame maps that real time to
+  // model time with the slow-window / fast-gap schedule and steps the model.
   liveHandle = ui.live(controls, {
-    dt: DT, unit: 'ms', modelPerSecond: 100, windowSize: state.window,
-    step, reset, onFrame,
+    dt: DT, unit: 'ms', modelPerSecond: 1000, windowSize: state.window,
+    step: () => {}, reset, onFrame,
+    readoutFn: (rt) => `t = ${Math.floor(P.modelTimeFromReal(rt, { period: PERIOD }))} ms`,
   });
 
   hero.onResize(onFrame);
   ui.onTheme(onFrame);
 
-  ui.note(notes, `STDP changes a synapse weight depending on the timing of pre- and post-synaptic spikes. If the pre neuron fires just before the post neuron (causal pairing) the weight is potentiated; if the post fires first (anti-causal) it is depressed. This is the canonical associative learning rule for spiking networks and is thought to underlie Hebbian learning in cortex. The hero shows the pre neuron, the synapse (its thickness is the weight) and the post neuron; each neuron's halo is its spike trace, the dots are spikes, and the lit point on the window curve is the current pairing.`);
+  ui.note(notes, `STDP changes a synapse weight depending on the timing of pre- and post-synaptic spikes. If the pre neuron fires just before the post neuron (causal pairing) the weight is potentiated; if the post fires first (anti-causal) it is depressed. The hero is a pairing timeline: the top lane is the pre neuron, the bottom lane the post neuron, over a ±60 ms window around the current pairing. Each spike is a tick; the curve under each lane is that neuron's real trace; the double-arrow is Δt = t_post − t_pre. At the second spike of the pair the rule reads the OTHER neuron's trace (the dot) and changes the weight by the labelled amount; the bar between the lanes is the synapse (thickness and opacity follow w).`);
   ui.equation(notes, `<var>dw</var> = <var>a</var><sub>+</sub>·<var>pre_trace</var>·<var>post_spike</var> − <var>a</var><sub>−</sub>·<var>pre_spike</var>·<var>post_trace</var>`);
-  ui.note(notes, `The traces decay with time constant tau_s (ms); the weight is dimensionless (a.u.). The window curve simulates single spike pairs to show dw versus the timing offset. ML analogy: this is like a Hebbian "fire together, wire together" update, but gated by precise timing. The analogy breaks because classical Hebbian learning uses rates, not spike timing, and has no depression term.`);
+  ui.note(notes, `The traces decay with time constant tau_s (ms); the weight is dimensionless (a.u.). The window curve simulates single spike pairs to show dw versus the timing offset. With <b>Sweep Δt</b> on, each pairing uses the next offset from −40 to +40 ms in 5 ms steps and the measured Δw is added as a dot, so the window is built from measurements (the classic Bi & Poo 1998 experiment). ML analogy: this is like a Hebbian "fire together, wire together" update, but gated by precise timing. The analogy breaks because classical Hebbian learning uses rates, not spike timing, and has no depression term.`);
   ui.note(notes, `CoNeX's SimpleSTDP takes a_plus and a_minus as required arguments (no defaults), so this plate chooses them. The default a_minus = 1.05 * a_plus follows the classic asymmetric window of Song, Miller & Abbott (2000, Nat. Neurosci. 3:919), where depression slightly exceeds potentiation (A-/A+ = 1.05); with the older a_minus = 0.002 the depression was 5x weaker than the potentiation and the weight barely fell.`);
   ui.code(notes, () => `from conex import SimpleSTDP, PreTrace, PostTrace, PreSpikeCatcher, PostSpikeCatcher
 SimpleSTDP(a_plus=${state.a_plus}, a_minus=${state.a_minus}, w_min=${state.w_min}, w_max=${state.w_max},
