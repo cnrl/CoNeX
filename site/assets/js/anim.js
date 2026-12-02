@@ -18,16 +18,6 @@ export function stdpSynapsePx(w, wMin, wMax, minPx = 3, maxPx = 17) {
   return lerp(minPx, maxPx, f);
 }
 
-// delta_t (ms) to highlight on the STDP window curve for a spike at time t.
-// A post spike highlights (t - lastPre)  -> pre before post (potentiation side).
-// A pre spike highlights -(t - lastPost) -> post before pre (depression side).
-// Returns null when there is no pairing to highlight.
-export function stdpHighlightDelta(t, lastPre, lastPost, preSpike, postSpike) {
-  if (postSpike && lastPre >= 0) return t - lastPre;
-  if (preSpike && lastPost >= 0) return -(t - lastPost);
-  return null;
-}
-
 // Progress (0..1) of a spike pulse travelling from its neuron to the synapse.
 // A spike at model time t0 takes `travel` model ms to reach the synapse; the
 // pulse is visible for 0 <= (t - t0) < travel. Returns null when the pulse is

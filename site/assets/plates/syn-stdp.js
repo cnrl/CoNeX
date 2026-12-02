@@ -28,11 +28,12 @@ export function mount(root, ui) {
   const { controls, figures, notes } = ui.layout(root);
   const state = {
     a_plus: 0.01, a_minus: 0.002, tau_s: 10,
-    w_min: 0, w_max: 1, w0: 0.5, bound: 'no_bound', offset: 5, window: 60,
+    w_min: 0, w_max: 1, w0: 0.5, bound: 'no_bound', offset: 10, window: 60,
   };
   const DT = 1; // ms of model time per step
+  const PERIOD = 200; // ms between pairings, >> tau_s, so each pairing is isolated
 
-  ui.tryThis(figures, 'Try this: change post offset and watch the weight rise (pre first) or fall (post first).');
+  ui.tryThis(figures, 'Try this: change the post offset and watch the weight rise (pre first) or fall (post first).');
 
   const hero = ui.hero(figures, { height: 300 });
   const tracePlot = ui.plot(figures, { height: 200, xLabel: 'time', xUnit: 'ms', yLabel: 'trace / weight', yUnit: 'a.u.' });
@@ -57,8 +58,7 @@ export function mount(root, ui) {
   }
 
   function step() {
-    const preS = t % 10 === 0 ? 1 : 0;
-    const postS = (t - state.offset) % 10 === 0 && t >= state.offset ? 1 : 0;
+    const { pre: preS, post: postS } = M.stdpPairingSpikes(t, { period: PERIOD, offset: state.offset });
     preT = M.stepTrace(preT, preS, { tau_s: state.tau_s, dt: DT });
     postT = M.stepTrace(postT, postS, { tau_s: state.tau_s, dt: DT });
     const dw = M.stdpDw({
@@ -146,9 +146,9 @@ export function mount(root, ui) {
     ctx.beginPath();
     windowBase.forEach((p, i) => { const x = sx(p[0]), y = sy(p[1] * b); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
     ctx.stroke();
-    // the lit point for the current pairing
-    const d = A.stdpHighlightDelta(t - 1, lastPre, lastPost, last.preS, last.postS);
-    if (d !== null) {
+    // the lit point for the current pairing: the offset, clamped to the curve
+    const d = Math.max(-maxT, Math.min(maxT, state.offset));
+    if (last.preS || last.postS) {
       const dw = (d >= 0 ? windowBase[d + maxT][1] * state.a_plus : windowBase[d + maxT][1] * state.a_minus) * b;
       ctx.save(); ctx.shadowColor = c2; ctx.shadowBlur = 12; ctx.fillStyle = c2;
       ctx.beginPath(); ctx.arc(sx(d), sy(dw), 5, 0, Math.PI * 2); ctx.fill(); ctx.restore();
@@ -200,7 +200,7 @@ export function mount(root, ui) {
   ui.slider(sec, { key: 'a_minus', label: 'a_minus', unit: 'a.u.', min: 0, max: 0.05, step: 0.001, value: state.a_minus, onInput: (v) => { state.a_minus = v; computeWindowBase(); } });
   ui.slider(sec, { key: 'tau_s', label: 'tau_s', unit: 'ms', min: 1, max: 50, step: 1, value: state.tau_s, onInput: (v) => { state.tau_s = v; computeWindowBase(); } });
   ui.slider(sec, { key: 'w0', label: 'w0 (initial weight)', unit: 'a.u.', min: 0, max: 1, step: 0.05, value: state.w0, onInput: (v) => { state.w0 = v; liveHandle && liveHandle.reset(); } });
-  ui.slider(sec, { key: 'offset', label: 'post offset', unit: 'steps', min: -10, max: 10, step: 1, value: state.offset, onInput: (v) => { state.offset = v; } });
+  ui.slider(sec, { key: 'offset', label: 'post offset (t_post − t_pre)', unit: 'ms', min: -40, max: 40, step: 5, value: state.offset, onInput: (v) => { state.offset = v; } });
   ui.slider(sec, { key: 'window', label: 'rolling window', unit: 'ms', min: 20, max: 120, step: 10, value: state.window, onInput: (v) => { state.window = v; } });
   ui.select(sec, { key: 'bound', label: 'bound', value: state.bound, options: [{ value: 'no_bound', label: 'no_bound' }, { value: 'hard_bound', label: 'hard_bound' }, { value: 'soft_bound', label: 'soft_bound' }], onInput: (v) => { state.bound = v; } });
 

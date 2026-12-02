@@ -142,6 +142,15 @@ export function stepTrace(trace, spike, { tau_s, spike_scale = 1.0, dt } = {}) {
   return updated - (updated / tau_s) * dt;
 }
 
+// One pre/post pairing per `period` ms: pre fires at t = 0, period, 2*period,
+// the post spike is shifted by `offset` ms (offset > 0: post after pre ->
+// potentiation; offset < 0: post before pre -> depression).
+export function stdpPairingSpikes(t, { period, offset }) {
+  const pre = t % period === 0 ? 1 : 0;
+  const post = (t - offset) % period === 0 && t >= offset ? 1 : 0;
+  return { pre, post };
+}
+
 // --- weight bounds (conex/behaviors/synapses/learning.py) ---
 export const softBound = (w, w_min, w_max) => (w - w_min) * (w_max - w);
 export const hardBound = (w, w_min, w_max) => (w > w_min && w < w_max ? 1 : 0);

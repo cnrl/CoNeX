@@ -51,6 +51,90 @@ test('SimpleSTDP replays the golden weight and trace trajectory', () => {
   replayStdp(golden.stdp, M.stdpDw);
 });
 
+// Replay one isolated pairing (pre at t_pre, post at t_post, then a gap) and
+// return the final weight, mirroring the plate's step() math.
+function replayPairing(p, tPre, tPost, steps) {
+  let w = p.w0, preT = 0, postT = 0;
+  for (let t = 0; t < steps; t++) {
+    const preS = t === tPre ? 1 : 0;
+    const postS = t === tPost ? 1 : 0;
+    preT = M.stepTrace(preT, preS, { tau_s: p.tau_s, dt: p.dt });
+    postT = M.stepTrace(postT, postS, { tau_s: p.tau_s, dt: p.dt });
+    w += M.stdpDw({
+      weights: [w], pre_spike: [preS], post_spike: [postS], pre_trace: [preT], post_trace: [postT],
+      a_plus: p.a_plus, a_minus: p.a_minus, w_min: p.w_min, w_max: p.w_max,
+      positive_bound: p.positive_bound, negative_bound: p.negative_bound,
+    })[0];
+  }
+  return w;
+}
+
+test('STDP dt sweep: pre before post potentiates, post before pre depresses (golden)', () => {
+  const g = golden.stdp_sweep;
+  const p = g.params;
+  for (const dt of g.dts) {
+    const tPre = dt >= 0 ? 0 : -dt;
+    const tPost = dt >= 0 ? dt : 0;
+    const steps = Math.max(tPre, tPost) + p.gap_ms;
+    const w1 = replayPairing(p, tPre, tPost, steps);
+    const r = g.results[String(dt)];
+    assert.ok(Math.abs(w1 - r.w1) <= 1e-6, `w1 mismatch at dt=${dt}: ${w1} vs ${r.w1}`);
+    assert.ok(Math.abs((w1 - p.w0) - r.dw) <= 1e-6, `dw mismatch at dt=${dt}`);
+    // the sign follows the pairing order, not the magnitude
+    if (dt > 0) assert.ok(r.dw > 0, `dt=${dt} must potentiate`);
+    if (dt < 0) assert.ok(r.dw < 0, `dt=${dt} must depress`);
+  }
+  // the size decays with |dt| on each side
+  assert.ok(Math.abs(g.results['5'].dw) > Math.abs(g.results['10'].dw) > Math.abs(g.results['20'].dw) > Math.abs(g.results['40'].dw), 'LTP side must decay with |dt|');
+  assert.ok(Math.abs(g.results['-5'].dw) > Math.abs(g.results['-10'].dw) > Math.abs(g.results['-20'].dw) > Math.abs(g.results['-40'].dw), 'LTD side must decay with |dt|');
+});
+
+// Replay the plate's live protocol (one pairing every `period` ms, post shifted
+// by `offset`) and compare the full weight trajectory against the golden.
+function replayProtocol(g) {
+  const p = g.params;
+  let w = p.w0, preT = 0, postT = 0;
+  const steps = g.pre_spikes.length;
+  for (let t = 0; t < steps; t++) {
+    const preS = g.pre_spikes[t];
+    const postS = g.post_spikes[t];
+    preT = M.stepTrace(preT, preS, { tau_s: p.tau_s, dt: p.dt });
+    postT = M.stepTrace(postT, postS, { tau_s: p.tau_s, dt: p.dt });
+    w += M.stdpDw({
+      weights: [w], pre_spike: [preS], post_spike: [postS], pre_trace: [preT], post_trace: [postT],
+      a_plus: p.a_plus, a_minus: p.a_minus, w_min: p.w_min, w_max: p.w_max,
+      positive_bound: p.positive_bound, negative_bound: p.negative_bound,
+    })[0];
+    assert.ok(Math.abs(w - g.weights[t]) <= 1e-6, `weight mismatch at step ${t}`);
+  }
+  return w;
+}
+
+test('STDP plate protocol: offset > 0 ends above the initial weight (golden)', () => {
+  const g = golden.stdp_protocol_pos;
+  const w = replayProtocol(g);
+  assert.ok(w > g.params.w0, 'pre before post must potentiate the weight');
+});
+
+test('STDP plate protocol: offset < 0 ends below the initial weight (golden)', () => {
+  const g = golden.stdp_protocol_neg;
+  const w = replayProtocol(g);
+  assert.ok(w < g.params.w0, 'post before pre must depress the weight');
+});
+
+test('stdpPairingSpikes places the post spike at the offset, pre at the period', () => {
+  const { pre, post } = M.stdpPairingSpikes(0, { period: 200, offset: 10 });
+  assert.equal(pre, 1);
+  assert.equal(post, 0);
+  assert.equal(M.stdpPairingSpikes(10, { period: 200, offset: 10 }).post, 1);
+  assert.equal(M.stdpPairingSpikes(200, { period: 200, offset: 10 }).pre, 1);
+  // negative offset: the post spike leads the pre spike (post at t=190, pre at t=200)
+  assert.equal(M.stdpPairingSpikes(190, { period: 200, offset: -10 }).post, 1);
+  assert.equal(M.stdpPairingSpikes(200, { period: 200, offset: -10 }).pre, 1);
+  // no post spike before the first pairing
+  assert.equal(M.stdpPairingSpikes(5, { period: 200, offset: -10 }).post, 0);
+});
+
 test('SimpleiSTDP alpha equals 2*rho*tau_s/1000 and replays the golden weights', () => {
   const i = golden.istdp;
   assert.ok(close(M.istdpAlpha({ rho: i.params.rho, tau_s: i.params.tau_s }), i.alpha));

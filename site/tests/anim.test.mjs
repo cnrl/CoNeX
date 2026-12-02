@@ -24,18 +24,6 @@ test('stdpSynapsePx maps the weight over [wMin,wMax] to [minPx,maxPx]', () => {
   assert.equal(A.stdpSynapsePx(-1, 0, 1), 3); // clamp below wMin
 });
 
-test('stdpHighlightDelta picks the causal side for each spike', () => {
-  // post spike 4 ms after the last pre -> +4 (potentiation side)
-  assert.equal(A.stdpHighlightDelta(14, 10, 0, 0, 1), 4);
-  // pre spike 3 ms after the last post -> -3 (depression side)
-  assert.equal(A.stdpHighlightDelta(13, 0, 10, 1, 0), -3);
-  // both fire: the post spike (potentiation) is reported
-  assert.equal(A.stdpHighlightDelta(14, 10, 10, 1, 1), 4);
-  // no pairing yet -> null
-  assert.equal(A.stdpHighlightDelta(1, -1, -1, 1, 0), null);
-  assert.equal(A.stdpHighlightDelta(1, -1, -1, 0, 1), null);
-});
-
 test('stdpSpikePulse is in flight only between the spike and the synapse', () => {
   // before the spike: not in flight
   assert.equal(A.stdpSpikePulse(4, 10, 15), null);

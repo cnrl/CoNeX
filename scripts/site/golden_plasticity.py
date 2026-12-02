@@ -131,6 +131,76 @@ def scenario_stdp():
     }
 
 
+def scenario_stdp_sweep():
+    """One isolated pre/post pairing per dt: pre at t=0 (dt>0) or t=-dt (dt<0),
+    post at t=dt (dt>0) or t=0 (dt<0), then a 200 ms gap so the traces decay
+    before the run ends. Reports the final weight and dw per dt."""
+    dts = [-40, -20, -10, -5, 5, 10, 20, 40]
+    gap = 200
+    out = {}
+    for dt in dts:
+        net = make_net()
+        net.add_behavior(0, TimeResolution(dt=1.0))
+        pre = lif_group(net, 1, "pre")
+        post = lif_group(net, 1, "post")
+        stdp_synapse(net, pre, post, a_plus=0.01, a_minus=0.002, w0=0.5, tau_s=10.0)
+        net.initialize(info=False)
+        syn = net.SynapseGroups[0]
+        t_pre = 0 if dt >= 0 else -dt
+        t_post = dt if dt >= 0 else 0
+        steps = max(t_pre, t_post) + gap
+        w0 = float(syn.weights.item())
+        for t in range(steps):
+            pre.spikes = torch.tensor([1 if t == t_pre else 0], dtype=torch.bool)
+            post.spikes = torch.tensor([1 if t == t_post else 0], dtype=torch.bool)
+            net.simulate_iteration()
+        w1 = float(syn.weights.item())
+        out[str(dt)] = {"w0": w0, "w1": w1, "dw": w1 - w0}
+    return {
+        "params": {
+            "a_plus": 0.01, "a_minus": 0.002, "w_min": 0.0, "w_max": 1.0,
+            "tau_s": 10.0, "dt": 1.0, "w0": 0.5, "gap_ms": gap,
+            "positive_bound": "no_bound", "negative_bound": "no_bound",
+        },
+        "dts": dts,
+        "results": out,
+    }
+
+
+def scenario_stdp_protocol(offset, steps=600):
+    """The plate's live protocol: one pre/post pairing every 200 ms, the post
+    spike shifted by `offset` ms. Records the full weight trajectory."""
+    period = 200
+    net = make_net()
+    net.add_behavior(0, TimeResolution(dt=1.0))
+    pre = lif_group(net, 1, "pre")
+    post = lif_group(net, 1, "post")
+    stdp_synapse(net, pre, post, a_plus=0.01, a_minus=0.002, w0=0.5, tau_s=10.0)
+    net.initialize(info=False)
+    syn = net.SynapseGroups[0]
+    rec = {"w": [], "pre_spikes": [], "post_spikes": []}
+    for t in range(steps):
+        pre_s = 1 if t % period == 0 else 0
+        post_s = 1 if (t - offset) % period == 0 and t >= offset else 0
+        pre.spikes = torch.tensor([pre_s], dtype=torch.bool)
+        post.spikes = torch.tensor([post_s], dtype=torch.bool)
+        net.simulate_iteration()
+        rec["w"].append(float(syn.weights.item()))
+        rec["pre_spikes"].append(pre_s)
+        rec["post_spikes"].append(post_s)
+    return {
+        "params": {
+            "a_plus": 0.01, "a_minus": 0.002, "w_min": 0.0, "w_max": 1.0,
+            "tau_s": 10.0, "dt": 1.0, "w0": 0.5, "period_ms": period,
+            "offset_ms": offset,
+            "positive_bound": "no_bound", "negative_bound": "no_bound",
+        },
+        "weights": rec["w"],
+        "pre_spikes": rec["pre_spikes"],
+        "post_spikes": rec["post_spikes"],
+    }
+
+
 def istdp_synapse(net, src, dst, rho, lr, w0, tau_s):
     return SynapseGroup(
         net=net,
@@ -401,6 +471,9 @@ def scenario_connections_2d():
 def main():
     data = {
         "stdp": scenario_stdp(),
+        "stdp_sweep": scenario_stdp_sweep(),
+        "stdp_protocol_pos": scenario_stdp_protocol(10),
+        "stdp_protocol_neg": scenario_stdp_protocol(-10),
         "istdp": scenario_istdp(),
         "rstdp_reward": scenario_rstdp([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         "rstdp_noreward": scenario_rstdp([0.0] * 10),
