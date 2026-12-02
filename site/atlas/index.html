@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Atlas — CoNeX</title>
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body>
+  <div class="page">
+    <div class="topbar">
+      <span class="brand"><a href="../index.html">CoNeX</a></span>
+      <nav>
+        <a href="index.html">Atlas</a>
+        <a href="../index.html">Home</a>
+      </nav>
+      <span class="spacer"></span>
+      <button id="theme-toggle" class="ui-button" type="button">Dark</button>
+    </div>
+
+    <header>
+      <h1>The atlas</h1>
+      <p>
+        Interactive plates, grouped by area. Every plate mirrors a piece of the
+        CoNeX code and lets you adjust every parameter.
+      </p>
+    </header>
+
+    <input id="search" class="searchbox" type="search"
+           placeholder="Search by title, summary or CoNeX class…"
+           aria-label="Search plates">
+    <p id="rules-jump" class="rules-jump" hidden>
+      <a href="#rules">Jump to the learning-rules table ↓</a>
+    </p>
+
+    <div id="area-jump" class="area-jump" hidden></div>
+
+    <div id="start-path-wrap" class="card" hidden>
+      <h3>Start here</h3>
+      <div id="start-path" class="start-path"></div>
+    </div>
+
+    <div id="gallery"></div>
+    <p id="gallery-empty" hidden>
+      No plates yet. The area catalogs are being built; check back soon.
+    </p>
+
+    <section id="rules-wrap" hidden>
+      <h2 id="rules">All learning rules in CoNeX</h2>
+      <div class="card">
+        <div class="rules-scroll">
+          <table class="rules-table">
+            <thead>
+              <tr><th>Rule</th><th>Plates</th><th>Area</th></tr>
+            </thead>
+            <tbody id="rules-body"></tbody>
+          </table>
+        </div>
+        <div class="rules-cards" id="rules-cards"></div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      CoNeX is developed by the CNRL lab &middot;
+      <a href="https://github.com/cnrl/CoNeX">GitHub</a>
+    </footer>
+  </div>
+
+  <script type="module">
+    import ui from '../assets/js/ui.js';
+    import { loadCatalogs, loadCatalogIndex } from '../assets/js/catalog.js';
+
+    const themeBtn = document.getElementById('theme-toggle');
+    function syncThemeBtn() {
+      themeBtn.textContent = ui.getTheme() === 'light' ? 'Dark' : 'Light';
+    }
+    themeBtn.addEventListener('click', () => {
+      ui.setTheme(ui.getTheme() === 'light' ? 'dark' : 'light');
+      syncThemeBtn();
+    });
+    syncThemeBtn();
+
+    const gallery = document.getElementById('gallery');
+    const search = document.getElementById('search');
+    const empty = document.getElementById('gallery-empty');
+    const startWrap = document.getElementById('start-path-wrap');
+    const startPath = document.getElementById('start-path');
+
+    const catalogs = await loadCatalogs();
+    const index = await loadCatalogIndex();
+
+    // "Start here": the explicit list from catalog/index.json, in that order.
+    const byId = new Map(catalogs.flatMap((c) => c.plates.map((p) => [p.id, p])));
+    const starters = (Array.isArray(index && index.start_here) ? index.start_here : [])
+      .map((id) => byId.get(id))
+      .filter(Boolean);
+    if (starters.length) {
+      startWrap.hidden = false;
+      starters.forEach((p, i) => {
+        if (i) {
+          const arrow = document.createElement('span');
+          arrow.className = 'arrow';
+          arrow.textContent = '→';
+          startPath.appendChild(arrow);
+        }
+        const step = document.createElement('a');
+        step.className = 'step';
+        step.href = `plate.html?id=${encodeURIComponent(p.id)}`;
+        const num = document.createElement('span');
+        num.className = 'step-num';
+        num.textContent = String(i + 1);
+        step.append(num, document.createTextNode(p.title));
+        startPath.appendChild(step);
+      });
+    }
+
+    // Compact category jump row, directly under the search box: one link per
+    // published area.
+    const areaJump = document.getElementById('area-jump');
+    if (catalogs.length) {
+      areaJump.hidden = false;
+      for (const c of catalogs) {
+        const a = document.createElement('a');
+        a.className = 'area-jump-link';
+        a.href = `#${c.area}`;
+        a.textContent = c.title;
+        areaJump.appendChild(a);
+      }
+    }
+
+    function matches(p, q) {
+      if (!q) return true;
+      const hay = [p.title, p.summary, ...(p.conex || [])].join(' ').toLowerCase();
+      return hay.includes(q);
+    }
+
+    function render() {
+      const q = search.value.trim().toLowerCase();
+      gallery.innerHTML = '';
+      let shown = 0;
+      for (const c of catalogs) {
+        const plates = c.plates.filter((p) => matches(p, q));
+        if (!plates.length) continue;
+        shown += plates.length;
+        const group = document.createElement('section');
+        group.className = 'gallery-group';
+        group.id = c.area;
+        const h = document.createElement('h2');
+        h.textContent = c.title;
+        group.appendChild(h);
+        const grid = document.createElement('div');
+        grid.className = 'gallery-grid';
+        for (const p of plates) {
+          const card = document.createElement('a');
+          card.className = 'plate-card';
+          card.href = `plate.html?id=${encodeURIComponent(p.id)}`;
+          const title = document.createElement('div');
+          title.className = 'title';
+          title.textContent = p.title;
+          const summary = document.createElement('div');
+          summary.className = 'summary';
+          summary.textContent = p.summary;
+          card.append(title, summary);
+          const badges = document.createElement('div');
+          const level = document.createElement('span');
+          level.className = `badge ${p.level}`;
+          level.textContent = p.level;
+          badges.appendChild(level);
+          card.appendChild(badges);
+          if (p.conex && p.conex.length) {
+            const cx = document.createElement('div');
+            cx.className = 'conex-classes';
+            // short class name (last dotted part); full path in the title
+            for (const [i, c] of p.conex.entries()) {
+              if (i) cx.appendChild(document.createTextNode(' · '));
+              const span = document.createElement('span');
+              span.textContent = c.split('.').pop();
+              span.title = c;
+              cx.appendChild(span);
+            }
+            card.appendChild(cx);
+          }
+          grid.appendChild(card);
+        }
+        group.appendChild(grid);
+        gallery.appendChild(group);
+      }
+      empty.hidden = shown !== 0;
+    }
+
+    search.addEventListener('input', render);
+    render();
+
+    // "All learning rules in CoNeX": one row per rule name across all catalogs,
+    // with the plates that show it and the area. Hidden when no catalog lists
+    // any learning_rules yet.
+    const rulesWrap = document.getElementById('rules-wrap');
+    const rulesBody = document.getElementById('rules-body');
+    const rulesCards = document.getElementById('rules-cards');
+    const rulesJump = document.getElementById('rules-jump');
+    const rules = new Map(); // name -> { area, areaTitle, plates: [{id, title}] }
+    for (const c of catalogs) {
+      for (const p of c.plates) {
+        for (const name of p.learning_rules || []) {
+          let r = rules.get(name);
+          if (!r) { r = { area: c.area, areaTitle: c.title, plates: [] }; rules.set(name, r); }
+          r.plates.push({ id: p.id, title: p.title });
+        }
+      }
+    }
+    if (rules.size) {
+      rulesWrap.hidden = false;
+      rulesJump.hidden = false;
+      const rows = [...rules.entries()].sort((a, b) =>
+        a[1].area.localeCompare(b[1].area) || a[0].localeCompare(b[0]));
+      for (const [name, r] of rows) {
+        const tr = document.createElement('tr');
+        const tdRule = document.createElement('td');
+        tdRule.textContent = name;
+        const tdPlates = document.createElement('td');
+        r.plates.forEach((p, i) => {
+          if (i) tdPlates.appendChild(document.createTextNode(', '));
+          const a = document.createElement('a');
+          a.href = `plate.html?id=${encodeURIComponent(p.id)}`;
+          a.textContent = p.title;
+          tdPlates.appendChild(a);
+        });
+        const tdArea = document.createElement('td');
+        tdArea.textContent = r.areaTitle;
+        tr.append(tdRule, tdPlates, tdArea);
+        rulesBody.appendChild(tr);
+
+        // mobile card: identifier intact on its own line, then plate links, then area
+        const card = document.createElement('div');
+        card.className = 'rule-card';
+        const idEl = document.createElement('div');
+        idEl.className = 'rule-card-id';
+        idEl.textContent = name;
+        const platesEl = document.createElement('div');
+        platesEl.className = 'rule-card-plates';
+        r.plates.forEach((p, i) => {
+          if (i) platesEl.appendChild(document.createTextNode(', '));
+          const a = document.createElement('a');
+          a.href = `plate.html?id=${encodeURIComponent(p.id)}`;
+          a.textContent = p.title;
+          platesEl.appendChild(a);
+        });
+        const areaEl = document.createElement('div');
+        areaEl.className = 'rule-card-area';
+        areaEl.textContent = r.areaTitle;
+        card.append(idEl, platesEl, areaEl);
+        rulesCards.appendChild(card);
+      }
+    }
+  </script>
+</body>
+</html>

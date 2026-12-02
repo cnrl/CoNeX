@@ -1,0 +1,5 @@
+{
+  "catalogs": ["neurons", "plasticity"],
+  "later": ["htm", "tbt", "learning", "learning-numenta"],
+  "start_here": ["neuron-lif", "neuron-fi", "enc-poisson", "syn-stdp", "syn-rstdp"]
+}
