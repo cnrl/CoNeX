@@ -89,6 +89,30 @@ export function poisson(img, { time_window, ratio, seed = 0 } = {}) {
   return out;
 }
 
+// Row-major pixel index <-> (row, col) for a width x width image.
+// The raster row and the spark origin both use this mapping.
+export const pixelIndex = (r, c, width) => r * width + c;
+export const pixelRC = (i, width) => [Math.floor(i / width), i % width];
+
+// Per-pixel spike count over a full (non-periodic) run. spikes is flat
+// [time_window * n], row-major (time first); returns length-n counts.
+export function spikeCounts(spikes, n, time_window) {
+  const counts = new Array(n).fill(0);
+  for (let t = 0; t < time_window; t++) {
+    for (let i = 0; i < n; i++) if (spikes[t * n + i]) counts[i]++;
+  }
+  return counts;
+}
+
+// Per-pixel first-spike time over a full run; time_window means "never spiked".
+export function firstSpikeTimes(spikes, n, time_window) {
+  const first = new Array(n).fill(time_window);
+  for (let t = 0; t < time_window; t++) {
+    for (let i = 0; i < n; i++) if (spikes[t * n + i] && first[i] === time_window) first[i] = t;
+  }
+  return first;
+}
+
 // quantile with linear interpolation, matching torch.quantile default
 export function quantile(values, q) {
   const xs = [...values].sort((a, b) => a - b);

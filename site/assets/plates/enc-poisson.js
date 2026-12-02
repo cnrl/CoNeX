@@ -54,23 +54,34 @@ export function mount(root, ui) {
   ui.tryThis(figures, 'Try this: switch encoder to Intensity2Latency and watch bright pixels spike sooner.');
 
   const hero = ui.hero(figures, { height: 300 });
+  const rasterFigIndex = figures.children.length;
   const raster = ui.raster(figures, { height: 220, xLabel: 'time', xUnit: 'steps' });
+  const rasterFig = figures.children[rasterFigIndex]; // the <figure> ui.raster just appended
   const inCanvas = ui.canvas(figures, { height: 220 });
   const countCanvas = ui.canvas(figures, { height: 220 });
 
-  const caption = (c, text) => {
-    if (!c.canvas.parentElement) return;
+  const addCaption = (el, text) => {
+    if (!el || typeof el.appendChild !== 'function') return null;
     const cap = document.createElement('figcaption');
     cap.textContent = text;
-    c.canvas.parentElement.appendChild(cap);
+    el.appendChild(cap);
+    return cap;
   };
-  caption(inCanvas, '1. Input intensity (0-1)');
-  caption(countCanvas, '2. Accumulated spike count (last window)');
+  addCaption(rasterFig, 'row = pixel (r*16 + c)');
+  addCaption(inCanvas.canvas.parentElement, '1. Input intensity (0-1)');
+  const reconCap = addCaption(countCanvas.canvas.parentElement, '2. Accumulated spike count (last window)');
 
   const state = { time_window: 30, ratio: 5 / 30, seed: 42, encoder: 'simple' };
-  let data = null; // { spikes, T, maxCount }
+  let data = null; // { spikes, T, maxCount, firstSpike }
   let t = 0;
   const sparks = []; // {i, t0}
+
+  const setReconCaption = () => {
+    if (!reconCap) return;
+    reconCap.textContent = state.encoder === 'i2l'
+      ? '2. First-spike time (brighter = earlier = brighter pixel)'
+      : '2. Accumulated spike count (last window)';
+  };
 
   function encode() {
     const T = state.time_window;
@@ -80,13 +91,11 @@ export function mount(root, ui) {
     if (state.encoder === 'i2l') spikes = M.intensity2Latency(img, { time_window: T });
     else if (state.encoder === 'poisson') spikes = M.poisson(img, { time_window: T, ratio: r, seed: s });
     else spikes = M.simplePoisson(img, { time_window: T, ratio: r, seed: s });
+    const counts = M.spikeCounts(spikes, N, T);
+    const firstSpike = M.firstSpikeTimes(spikes, N, T);
     let maxCount = 1;
-    for (let i = 0; i < N; i++) {
-      let c = 0;
-      for (let tt = 0; tt < T; tt++) if (spikes[tt * N + i]) c++;
-      maxCount = Math.max(maxCount, c);
-    }
-    data = { spikes, T, maxCount };
+    for (const c of counts) maxCount = Math.max(maxCount, c);
+    data = { spikes, T, maxCount, firstSpike };
   }
 
   // The window is treated as periodic so the live reveal scrolls without a jump.
@@ -148,8 +157,9 @@ export function mount(root, ui) {
     for (const sp of sparks) {
       const p = A.encSparkProgress((t - sp.t0) / FLIGHT);
       const i = sp.i;
-      const cx = gx0 + ((i % 16) + 0.5) * cell;
-      const cy = gy0 + (Math.floor(i / 16) + 0.5) * cell;
+      const [pr, pc] = M.pixelRC(i, 16); // spark starts at the real pixel that fired
+      const cx = gx0 + (pc + 0.5) * cell;
+      const cy = gy0 + (pr + 0.5) * cell;
       const tx = rx(t - 1), ty = ry(i);
       const x = A.lerp(cx, tx, p);
       const y = A.lerp(cy, ty, p);
@@ -164,12 +174,22 @@ export function mount(root, ui) {
   }
 
   function drawCount() {
-    const counts = new Array(N).fill(0);
-    for (let tt = Math.max(0, t - data.T); tt < t; tt++) {
-      for (let i = 0; i < N; i++) if (spikeAt(tt, i)) counts[i]++;
+    const T = data.T;
+    let values, lo, hi;
+    if (state.encoder === 'i2l') {
+      // Latency code: the count is uniform (every pixel spikes once), so the
+      // pattern lives in the first-spike time. Map earlier -> brighter.
+      values = data.firstSpike.map((f) => (f >= T ? 0 : (T - f) / T));
+      lo = 0; hi = 1;
+    } else {
+      const counts = new Array(N).fill(0);
+      for (let tt = Math.max(0, t - T); tt < t; tt++) {
+        for (let i = 0; i < N; i++) if (spikeAt(tt, i)) counts[i]++;
+      }
+      values = counts; lo = 0; hi = data.maxCount;
     }
-    drawGrid(countCanvas.ctx, counts, countCanvas.width, countCanvas.height, 0, data.maxCount, ui.color('c2'));
-    // numeric colour bar for the count (0 .. maxCount)
+    drawGrid(countCanvas.ctx, values, countCanvas.width, countCanvas.height, lo, hi, ui.color('c2'));
+    // colour bar for the reconstruction (count 0..maxCount, or latency 0..1)
     const ctx = countCanvas.ctx, Wc = countCanvas.width, Hc = countCanvas.height;
     const bx = Wc - 18, by = Hc * 0.2, bh = Hc * 0.6, bw = 8;
     const c2 = ui.color('c2');
@@ -182,8 +202,10 @@ export function mount(root, ui) {
     ctx.strokeStyle = ui.color('ink'); ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw, bh);
     ctx.fillStyle = ui.color('muted'); ctx.font = '9px ui-monospace, monospace';
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText(String(data.maxCount), bx + bw + 2, by);
-    ctx.fillText('0', bx + bw + 2, by + bh);
+    const topLabel = state.encoder === 'i2l' ? 'early' : String(hi);
+    const botLabel = state.encoder === 'i2l' ? 'late' : '0';
+    ctx.fillText(topLabel, bx + bw + 2, by);
+    ctx.fillText(botLabel, bx + bw + 2, by + bh);
   }
 
   function onFrame() {
@@ -198,6 +220,7 @@ export function mount(root, ui) {
   }
 
   encode();
+  setReconCaption();
   renderInput();
   // fill the window once so the figures are not empty before the first frame
   for (let i = 0; i < data.T; i++) step();
@@ -214,7 +237,7 @@ export function mount(root, ui) {
       { value: 'poisson', label: 'Poisson' },
       { value: 'i2l', label: 'Intensity2Latency' },
     ],
-    onInput: (v) => { state.encoder = v; encode(); reset(); liveHandle && liveHandle.reset(); },
+    onInput: (v) => { state.encoder = v; encode(); setReconCaption(); reset(); liveHandle && liveHandle.reset(); },
   });
 
   let liveHandle = null;

@@ -244,6 +244,120 @@ test('encoders reject a non-integer time_window', () => {
   assert.throws(() => M.intensity2Latency([0.5], { time_window: -1 }), /time_window/);
 });
 
+// --- plate reconstruction: the spikes must reproduce the pattern (enc-poisson) ---
+
+// The plate's 16x16 "7" pattern, values in [0,1] (mirrors enc-poisson.js pattern16).
+function pattern16() {
+  const img = new Array(256).fill(0);
+  for (let x = 0; x < 16; x++) { img[2 * 16 + x] = 1.0; img[3 * 16 + x] = 0.6; }
+  for (let y = 2; y < 14; y++) {
+    const x = Math.floor(13 - (y - 2) * 0.8);
+    img[y * 16 + x] = 1.0;
+    if (x + 1 < 16) img[y * 16 + x + 1] = 0.6;
+  }
+  return img;
+}
+const corr = (a, b) => {
+  const n = a.length;
+  const ma = a.reduce((s, x) => s + x, 0) / n;
+  const mb = b.reduce((s, x) => s + x, 0) / n;
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < n; i++) { num += (a[i] - ma) * (b[i] - mb); da += (a[i] - ma) ** 2; db += (b[i] - mb) ** 2; }
+  return num / Math.sqrt(da * db);
+};
+
+// Rate codes: the per-pixel spike count over the run must reproduce the pattern.
+// Threshold r > 0.9 measured from the Python library at time_window=100, seed=42,
+// ratio=5/30: SimplePoisson 0.9594, Poisson 0.9956 (scripts/site/golden_plasticity.py
+// encoders, torch.manual_seed(42)).
+test('SimplePoisson: spike-count map correlates with the pattern (r > 0.9)', () => {
+  const img = pattern16();
+  const out = M.simplePoisson(img, { time_window: 100, ratio: 5 / 30, seed: 42 });
+  const r = corr(img, M.spikeCounts(out, 256, 100));
+  assert.ok(r > 0.9, `count map corr ${r.toFixed(4)} <= 0.9`);
+});
+
+test('Poisson: spike-count map correlates with the pattern (r > 0.9)', () => {
+  const img = pattern16();
+  const out = M.poisson(img, { time_window: 100, ratio: 5 / 30, seed: 42 });
+  const r = corr(img, M.spikeCounts(out, 256, 100));
+  assert.ok(r > 0.9, `count map corr ${r.toFixed(4)} <= 0.9`);
+});
+
+// Rate codes: a zero-intensity pixel never spikes.
+test('SimplePoisson: zero-intensity pixels never spike', () => {
+  const img = pattern16();
+  const out = M.simplePoisson(img, { time_window: 100, ratio: 5 / 30, seed: 42 });
+  const counts = M.spikeCounts(out, 256, 100);
+  for (let i = 0; i < 256; i++) if (img[i] === 0) assert.equal(counts[i], 0, `zero pixel ${i} spiked`);
+});
+
+test('Poisson: zero-intensity pixels never spike', () => {
+  const img = pattern16();
+  const out = M.poisson(img, { time_window: 100, ratio: 5 / 30, seed: 42 });
+  const counts = M.spikeCounts(out, 256, 100);
+  for (let i = 0; i < 256; i++) if (img[i] === 0) assert.equal(counts[i], 0, `zero pixel ${i} spiked`);
+});
+
+// Latency code: the count is uniform (every pixel spikes once), so the pattern
+// lives in the first-spike time. Reconstruct brighter = earlier and correlate.
+// Measured from the Python library: r = 1.0000 at time_window=100.
+test('Intensity2Latency: first-spike-time map correlates with the pattern (r > 0.99)', () => {
+  const img = pattern16();
+  const T = 100;
+  const out = M.intensity2Latency(img, { time_window: T });
+  const first = M.firstSpikeTimes(out, 256, T);
+  const recon = first.map((f) => (f >= T ? 0 : (T - f) / T)); // earlier -> brighter
+  const r = corr(img, recon);
+  assert.ok(r > 0.99, `first-spike-time corr ${r.toFixed(4)} <= 0.99`);
+});
+
+// Latency code: a brighter pixel spikes earlier than a dimmer one.
+test('Intensity2Latency: brighter pixels spike earlier than dimmer ones', () => {
+  const img = pattern16();
+  const T = 100;
+  const first = M.firstSpikeTimes(M.intensity2Latency(img, { time_window: T }), 256, T);
+  const bright = 2 * 16 + 0;   // intensity 1.0
+  const dim = 3 * 16 + 0;      // intensity 0.6
+  assert.ok(first[bright] < first[dim], `bright ${first[bright]} not earlier than dim ${first[dim]}`);
+});
+
+// Latency code: a zero-intensity pixel is the weakest, so it spikes last (latest
+// latency). This is the CoNeX/BindsNET behaviour (default threshold = min_val = 0,
+// so 0 is not "below" threshold); it is NOT "never spikes".
+test('Intensity2Latency: zero-intensity pixel spikes at the last step (latest latency)', () => {
+  const img = pattern16();
+  const T = 100;
+  const first = M.firstSpikeTimes(M.intensity2Latency(img, { time_window: T }), 256, T);
+  const zero = 0; // top-left corner is black
+  assert.equal(img[zero], 0);
+  assert.equal(first[zero], T - 1, `zero pixel first-spike ${first[zero]} != last step ${T - 1}`);
+});
+
+// --- pixel <-> raster-row mapping (enc-poisson) ---
+
+test('pixel (r,c) maps to raster row r*16+c and back', () => {
+  for (const [r, c] of [[0, 0], [2, 5], [15, 15], [7, 0]]) {
+    const i = M.pixelIndex(r, c, 16);
+    assert.equal(i, r * 16 + c, `pixelIndex(${r},${c}) = ${i} != ${r * 16 + c}`);
+    const [rr, cc] = M.pixelRC(i, 16);
+    assert.equal(rr, r);
+    assert.equal(cc, c);
+  }
+});
+
+// A spike at pixel (r,c) lands on raster row r*16+c: the spark origin (pixelRC)
+// and the raster row (pixelIndex) must agree for the same pixel.
+test('a firing pixel drives its raster row and spark origin from the same index', () => {
+  const [r, c] = [4, 9];
+  const i = M.pixelIndex(r, c, 16);
+  const [pr, pc] = M.pixelRC(i, 16);
+  assert.equal(pr, r, 'spark origin row != pixel row');
+  assert.equal(pc, c, 'spark origin col != pixel col');
+  // raster row is the flat pixel index, matching the model's row-major layout
+  assert.equal(i, r * 16 + c);
+});
+
 // --- dendritic inputs (all compared against the golden) ---
 
 test('SimpleDendriticInput matches the golden dense current', () => {
