@@ -113,6 +113,34 @@ export function firstSpikeTimes(spikes, n, time_window) {
   return first;
 }
 
+// Flash intensity (0..1) of a pixel that spiked at tSpikeMs, sampled at tNowMs.
+// Full at the spike, decaying linearly to 0 over durationMs; 0 before the spike.
+export function flashIntensity(tNowMs, tSpikeMs, durationMs) {
+  if (tNowMs < tSpikeMs) return 0;
+  const f = 1 - (tNowMs - tSpikeMs) / durationMs;
+  return f <= 0 ? 0 : f;
+}
+
+// The "spikes so far" map the hero builds up over the run, up to model time tNow.
+// mode 'count' (rate codes): per-pixel spike count in [0, tNow).
+// mode 'latency': per-pixel first-spike time so far, normalised so earlier is
+// brighter (1 - t/T); a pixel that has not spiked yet is 0.
+export function accumulatedMap(spikes, n, time_window, tNow, mode) {
+  const out = new Array(n).fill(0);
+  const hi = Math.min(tNow, time_window);
+  for (let t = 0; t < hi; t++) {
+    for (let i = 0; i < n; i++) {
+      if (!spikes[t * n + i]) continue;
+      if (mode === 'latency') {
+        if (out[i] === 0) out[i] = 1 - t / time_window; // first spike only
+      } else {
+        out[i]++;
+      }
+    }
+  }
+  return out;
+}
+
 // quantile with linear interpolation, matching torch.quantile default
 export function quantile(values, q) {
   const xs = [...values].sort((a, b) => a - b);

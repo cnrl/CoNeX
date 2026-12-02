@@ -334,6 +334,83 @@ test('Intensity2Latency: zero-intensity pixel spikes at the last step (latest la
   assert.equal(first[zero], T - 1, `zero pixel first-spike ${first[zero]} != last step ${T - 1}`);
 });
 
+// Intensity2Latency threshold: at 0 (library default) every zero pixel spikes at
+// the last step; at 0.01 no zero pixel spikes. Both compared to the golden.
+test('Intensity2Latency threshold=0: all zero pixels spike at the last step (golden)', () => {
+  const e = golden.encoders;
+  const img = e.image;
+  const T = e.params.time_window;
+  const out = M.intensity2Latency(img, { time_window: T, threshold: 0.0 });
+  assert.ok(out.every((x, i) => Boolean(x) === (e.intensity2latency_thr0[i] !== 0)), 'thr0 != golden');
+  const first = M.firstSpikeTimes(out, 256, T);
+  for (let i = 0; i < 256; i++) if (img[i] === 0) assert.equal(first[i], T - 1, `zero pixel ${i} first-spike ${first[i]} != ${T - 1}`);
+});
+
+test('Intensity2Latency threshold=0.01: no zero pixel spikes (golden)', () => {
+  const e = golden.encoders;
+  const img = e.image;
+  const T = e.params.time_window;
+  const out = M.intensity2Latency(img, { time_window: T, threshold: 0.01 });
+  assert.ok(out.every((x, i) => Boolean(x) === (e.intensity2latency_thr001[i] !== 0)), 'thr001 != golden');
+  const counts = M.spikeCounts(out, 256, T);
+  for (let i = 0; i < 256; i++) if (img[i] === 0) assert.equal(counts[i], 0, `zero pixel ${i} spiked`);
+});
+
+// --- hero: flash state and the "spikes so far" map (enc-poisson) ---
+
+test('flashIntensity: full at the spike, decays to 0 over the duration', () => {
+  assert.equal(M.flashIntensity(100, 100, 150), 1, 'full at the spike time');
+  assert.ok(M.flashIntensity(175, 100, 150) > 0 && M.flashIntensity(175, 100, 150) < 1, 'mid-decay');
+  assert.equal(M.flashIntensity(250, 100, 150), 0, 'gone after the duration');
+  assert.equal(M.flashIntensity(99, 100, 150), 0, '0 before the spike');
+});
+
+test('accumulatedMap count: builds the per-pixel count up to tNow', () => {
+  // 2 pixels, 4 steps: pixel 0 spikes at t=0,2; pixel 1 at t=1,3
+  const spikes = [
+    true, false,
+    false, true,
+    true, false,
+    false, true,
+  ];
+  assert.deepEqual(M.accumulatedMap(spikes, 2, 4, 4, 'count'), [2, 2], 'full run');
+  assert.deepEqual(M.accumulatedMap(spikes, 2, 4, 2, 'count'), [1, 1], 'up to t=2');
+  assert.deepEqual(M.accumulatedMap(spikes, 2, 4, 0, 'count'), [0, 0], 't=0 is empty');
+});
+
+test('accumulatedMap latency: earlier first-spike is brighter, later spikes ignored', () => {
+  // 2 pixels, 4 steps: pixel 0 first spikes at t=0, pixel 1 at t=3
+  const spikes = [
+    true, false,
+    false, false,
+    false, false,
+    false, true,
+  ];
+  const acc = M.accumulatedMap(spikes, 2, 4, 4, 'latency');
+  assert.ok(acc[0] > acc[1], `earlier (${acc[0]}) should be brighter than later (${acc[1]})`);
+  assert.equal(acc[0], 1, 'first spike at t=0 -> brightest');
+  // a pixel that has not spiked yet is 0
+  assert.equal(M.accumulatedMap(spikes, 2, 4, 1, 'latency')[1], 0, 'not yet spiked -> 0');
+});
+
+// The hero flashes a pixel only when it spikes. For the Poisson rate codes a
+// zero-intensity pixel never spikes, so every flashed pixel has intensity > 0:
+// the spikes are on the pattern by construction.
+test('Poisson encoders: every flashed pixel has intensity > 0 (spikes on the pattern)', () => {
+  const img = pattern16();
+  const T = 100;
+  for (const spikes of [
+    M.simplePoisson(img, { time_window: T, ratio: 5 / 30, seed: 42 }),
+    M.poisson(img, { time_window: T, ratio: 5 / 30, seed: 42 }),
+  ]) {
+    for (let t = 0; t < T; t++) {
+      for (let i = 0; i < 256; i++) {
+        if (spikes[t * 256 + i]) assert.ok(img[i] > 0, `pixel ${i} (intensity ${img[i]}) flashed at t=${t}`);
+      }
+    }
+  }
+});
+
 // --- pixel <-> raster-row mapping (enc-poisson) ---
 
 test('pixel (r,c) maps to raster row r*16+c and back', () => {

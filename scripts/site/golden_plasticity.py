@@ -331,12 +331,18 @@ def scenario_encoders():
     torch.manual_seed(42)
     poisson = Poisson(time_window=tw, ratio=ratio)(img)
     i2l = Intensity2Latency(time_window=tw)(img)
+    # Intensity2Latency with an explicit threshold: 0 (library default, black
+    # pixels spike at the last step) and 0.01 (black pixels stay silent).
+    i2l_thr0 = Intensity2Latency(time_window=tw, threshold=0.0)(img)
+    i2l_thr001 = Intensity2Latency(time_window=tw, threshold=0.01)(img)
     return {
         "params": {"time_window": tw, "ratio": ratio, "seed": 42},
         "image": v(img),
         "simple_poisson": v(simple),
         "poisson": v(poisson),
         "intensity2latency": v(i2l),
+        "intensity2latency_thr0": v(i2l_thr0),
+        "intensity2latency_thr001": v(i2l_thr001),
     }
 
 
