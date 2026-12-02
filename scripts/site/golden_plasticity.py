@@ -167,15 +167,16 @@ def scenario_stdp_sweep():
     }
 
 
-def scenario_stdp_protocol(offset, steps=600):
+def scenario_stdp_protocol(offset, steps=2000):
     """The plate's live protocol: one pre/post pairing every 200 ms, the post
-    spike shifted by `offset` ms. Records the full weight trajectory."""
+    spike shifted by `offset` ms. a_minus = 1.05 * a_plus (Song, Miller &
+    Abbott 2000). Records the full weight trajectory over 2 s."""
     period = 200
     net = make_net()
     net.add_behavior(0, TimeResolution(dt=1.0))
     pre = lif_group(net, 1, "pre")
     post = lif_group(net, 1, "post")
-    stdp_synapse(net, pre, post, a_plus=0.01, a_minus=0.002, w0=0.5, tau_s=10.0)
+    stdp_synapse(net, pre, post, a_plus=0.01, a_minus=0.0105, w0=0.5, tau_s=10.0)
     net.initialize(info=False)
     syn = net.SynapseGroups[0]
     rec = {"w": [], "pre_spikes": [], "post_spikes": []}
@@ -190,7 +191,7 @@ def scenario_stdp_protocol(offset, steps=600):
         rec["post_spikes"].append(post_s)
     return {
         "params": {
-            "a_plus": 0.01, "a_minus": 0.002, "w_min": 0.0, "w_max": 1.0,
+            "a_plus": 0.01, "a_minus": 0.0105, "w_min": 0.0, "w_max": 1.0,
             "tau_s": 10.0, "dt": 1.0, "w0": 0.5, "period_ms": period,
             "offset_ms": offset,
             "positive_bound": "no_bound", "negative_bound": "no_bound",

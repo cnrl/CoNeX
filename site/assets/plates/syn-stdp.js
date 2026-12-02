@@ -27,7 +27,7 @@ function preTraceAfterSpike(tau_s, dt, steps) {
 export function mount(root, ui) {
   const { controls, figures, notes } = ui.layout(root);
   const state = {
-    a_plus: 0.01, a_minus: 0.002, tau_s: 10,
+    a_plus: 0.01, a_minus: 0.0105, tau_s: 10,
     w_min: 0, w_max: 1, w0: 0.5, bound: 'no_bound', offset: 10, window: 60,
   };
   const DT = 1; // ms of model time per step
@@ -37,6 +37,7 @@ export function mount(root, ui) {
 
   const hero = ui.hero(figures, { height: 300 });
   const tracePlot = ui.plot(figures, { height: 200, xLabel: 'time', xUnit: 'ms', yLabel: 'trace / weight', yUnit: 'a.u.' });
+  const weightPlot = ui.plot(figures, { height: 160, xLabel: 'time', xUnit: 's', yLabel: 'weight', yUnit: 'a.u.' });
   const windowPlot = ui.plot(figures, { height: 200, xLabel: 'delta t', xUnit: 'ms', yLabel: 'dw', yUnit: 'a.u.' });
 
   // Live model state (one dt per step).
@@ -44,6 +45,7 @@ export function mount(root, ui) {
   let preT = 0, postT = 0, w = state.w0;
   let lastPre = -1, lastPost = -1;
   const ring = []; // {t, preT, postT, w, preS, postS, dw}
+  const run = []; // every step since start: {t, w} (no trim) for the whole-run weight plot
   let windowBase = null; // [[deltaT, unbounded dw], ...]
 
   function computeWindowBase() {
@@ -70,12 +72,13 @@ export function mount(root, ui) {
     if (preS) lastPre = t;
     if (postS) lastPost = t;
     ring.push({ t, preT, postT, w, preS, postS, dw });
+    run.push({ t, w });
     t += DT;
     while (ring.length && ring[0].t < t - state.window) ring.shift();
   }
 
   function reset() {
-    t = 0; preT = 0; postT = 0; w = state.w0; lastPre = -1; lastPost = -1; ring.length = 0;
+    t = 0; preT = 0; postT = 0; w = state.w0; lastPre = -1; lastPost = -1; ring.length = 0; run.length = 0;
   }
 
   // The neuron diagram + a compact STDP window curve with the lit point.
@@ -130,7 +133,9 @@ export function mount(root, ui) {
     ctx.fillText('pre', preX, cy + r + 4);
     ctx.fillText('post', postX, cy + r + 4);
     ctx.textBaseline = 'bottom';
-    ctx.fillText(`w = ${last.w.toFixed(3)}`, synX, cy - 40);
+    const dwTotal = last.w - state.w0;
+    const wLabel = `w = ${last.w.toFixed(3)}   Δw = ${dwTotal >= 0 ? '+' : ''}${dwTotal.toFixed(3)} since start`;
+    ctx.fillText(wLabel, ui.fitText(ctx, wLabel, synX, W, 'center'), cy - 40);
 
     // --- STDP window curve (bottom) with the lit point ---
     const maxT = 60;
@@ -181,6 +186,12 @@ export function mount(root, ui) {
     ], { xRange: [t - state.window, t], yRange: [yMin, yMax * 1.05], hlines: [{ y: state.w_min, label: 'w_min' }, { y: state.w_max, label: 'w_max' }] });
     const b = (M.BOUNDS[state.bound] || M.noBound)(w, state.w_min, state.w_max);
     windowPlot.draw([{ x: windowBase.map((p) => p[0]), y: windowBase.map((p) => p[1] * b), label: 'STDP window', color: 'c1' }], { xRange: [-60, 60], hlines: [{ y: 0, label: '0' }] });
+    // whole-run weight: every step since start, x in seconds, w0 as a dashed line
+    const runX = run.map((r) => r.t / 1000);
+    const runY = run.map((r) => r.w);
+    let rMin = Math.min(state.w0, ...runY), rMax = Math.max(state.w0, ...runY);
+    const rPad = Math.max(0.002, (rMax - rMin) * 0.15);
+    weightPlot.draw([{ x: runX, y: runY, label: 'weight', color: 'c3' }], { xRange: [0, Math.max(0.5, t / 1000)], yRange: [rMin - rPad, rMax + rPad], hlines: [{ y: state.w0, label: 'w0' }] });
   }
 
   function onFrame() {
@@ -190,19 +201,25 @@ export function mount(root, ui) {
     hero.narration(A.stdpNarration(last));
   }
 
+  const sec = ui.section(controls, 'STDP rule');
+  const cAPlus = ui.slider(sec, { key: 'a_plus', label: 'a_plus', unit: 'a.u.', min: 0, max: 0.05, step: 0.001, value: state.a_plus, onInput: (v) => { state.a_plus = v; computeWindowBase(); } });
+  const cAMinus = ui.slider(sec, { key: 'a_minus', label: 'a_minus', unit: 'a.u.', min: 0, max: 0.05, step: 0.0005, value: state.a_minus, onInput: (v) => { state.a_minus = v; computeWindowBase(); } });
+  const cTau = ui.slider(sec, { key: 'tau_s', label: 'tau_s', unit: 'ms', min: 1, max: 50, step: 1, value: state.tau_s, onInput: (v) => { state.tau_s = v; computeWindowBase(); } });
+  const cW0 = ui.slider(sec, { key: 'w0', label: 'w0 (initial weight)', unit: 'a.u.', min: 0, max: 1, step: 0.05, value: state.w0, onInput: (v) => { state.w0 = v; liveHandle && liveHandle.reset(); } });
+  const cOffset = ui.slider(sec, { key: 'offset', label: 'post offset (t_post − t_pre)', unit: 'ms', min: -40, max: 40, step: 5, value: state.offset, onInput: (v) => { state.offset = v; } });
+  const cWindow = ui.slider(sec, { key: 'window', label: 'rolling window', unit: 'ms', min: 20, max: 120, step: 10, value: state.window, onInput: (v) => { state.window = v; } });
+  const cBound = ui.select(sec, { key: 'bound', label: 'bound', value: state.bound, options: [{ value: 'no_bound', label: 'no_bound' }, { value: 'hard_bound', label: 'hard_bound' }, { value: 'soft_bound', label: 'soft_bound' }], onInput: (v) => { state.bound = v; } });
+
+  // A URL hash (e.g. #offset=-10) is applied to the controls above via control.set,
+  // which updates the display but not the plate's state. Sync state from the
+  // controls so the model matches the restored values, then restart the run.
+  state.a_plus = cAPlus.get(); state.a_minus = cAMinus.get(); state.tau_s = cTau.get();
+  state.w0 = cW0.get(); state.offset = cOffset.get(); state.window = cWindow.get();
+  state.bound = cBound.get();
   computeWindowBase();
-  // fill the window once so the figures are not empty before the first frame
+  reset();
   for (let i = 0; i < state.window / DT; i++) step();
   onFrame();
-
-  const sec = ui.section(controls, 'STDP rule');
-  ui.slider(sec, { key: 'a_plus', label: 'a_plus', unit: 'a.u.', min: 0, max: 0.05, step: 0.001, value: state.a_plus, onInput: (v) => { state.a_plus = v; computeWindowBase(); } });
-  ui.slider(sec, { key: 'a_minus', label: 'a_minus', unit: 'a.u.', min: 0, max: 0.05, step: 0.001, value: state.a_minus, onInput: (v) => { state.a_minus = v; computeWindowBase(); } });
-  ui.slider(sec, { key: 'tau_s', label: 'tau_s', unit: 'ms', min: 1, max: 50, step: 1, value: state.tau_s, onInput: (v) => { state.tau_s = v; computeWindowBase(); } });
-  ui.slider(sec, { key: 'w0', label: 'w0 (initial weight)', unit: 'a.u.', min: 0, max: 1, step: 0.05, value: state.w0, onInput: (v) => { state.w0 = v; liveHandle && liveHandle.reset(); } });
-  ui.slider(sec, { key: 'offset', label: 'post offset (t_post − t_pre)', unit: 'ms', min: -40, max: 40, step: 5, value: state.offset, onInput: (v) => { state.offset = v; } });
-  ui.slider(sec, { key: 'window', label: 'rolling window', unit: 'ms', min: 20, max: 120, step: 10, value: state.window, onInput: (v) => { state.window = v; } });
-  ui.select(sec, { key: 'bound', label: 'bound', value: state.bound, options: [{ value: 'no_bound', label: 'no_bound' }, { value: 'hard_bound', label: 'hard_bound' }, { value: 'soft_bound', label: 'soft_bound' }], onInput: (v) => { state.bound = v; } });
 
   let liveHandle = null;
   liveHandle = ui.live(controls, {
@@ -216,6 +233,7 @@ export function mount(root, ui) {
   ui.note(notes, `STDP changes a synapse weight depending on the timing of pre- and post-synaptic spikes. If the pre neuron fires just before the post neuron (causal pairing) the weight is potentiated; if the post fires first (anti-causal) it is depressed. This is the canonical associative learning rule for spiking networks and is thought to underlie Hebbian learning in cortex. The hero shows the pre neuron, the synapse (its thickness is the weight) and the post neuron; each neuron's halo is its spike trace, the dots are spikes, and the lit point on the window curve is the current pairing.`);
   ui.equation(notes, `<var>dw</var> = <var>a</var><sub>+</sub>·<var>pre_trace</var>·<var>post_spike</var> − <var>a</var><sub>−</sub>·<var>pre_spike</var>·<var>post_trace</var>`);
   ui.note(notes, `The traces decay with time constant tau_s (ms); the weight is dimensionless (a.u.). The window curve simulates single spike pairs to show dw versus the timing offset. ML analogy: this is like a Hebbian "fire together, wire together" update, but gated by precise timing. The analogy breaks because classical Hebbian learning uses rates, not spike timing, and has no depression term.`);
+  ui.note(notes, `CoNeX's SimpleSTDP takes a_plus and a_minus as required arguments (no defaults), so this plate chooses them. The default a_minus = 1.05 * a_plus follows the classic asymmetric window of Song, Miller & Abbott (2000, Nat. Neurosci. 3:919), where depression slightly exceeds potentiation (A-/A+ = 1.05); with the older a_minus = 0.002 the depression was 5x weaker than the potentiation and the weight barely fell.`);
   ui.code(notes, () => `from conex import SimpleSTDP, PreTrace, PostTrace, PreSpikeCatcher, PostSpikeCatcher
 SimpleSTDP(a_plus=${state.a_plus}, a_minus=${state.a_minus}, w_min=${state.w_min}, w_max=${state.w_max},
            positive_bound="${state.bound}", negative_bound="${state.bound}")

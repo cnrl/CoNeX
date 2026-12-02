@@ -114,12 +114,16 @@ test('STDP plate protocol: offset > 0 ends above the initial weight (golden)', (
   const g = golden.stdp_protocol_pos;
   const w = replayProtocol(g);
   assert.ok(w > g.params.w0, 'pre before post must potentiate the weight');
+  // the change must be visible, not a hair's breadth (a_minus = 1.05 * a_plus)
+  assert.ok(w - g.params.w0 > 0.02, `potentiation too small: ${w - g.params.w0}`);
 });
 
 test('STDP plate protocol: offset < 0 ends below the initial weight (golden)', () => {
   const g = golden.stdp_protocol_neg;
   const w = replayProtocol(g);
   assert.ok(w < g.params.w0, 'post before pre must depress the weight');
+  // the change must be visible, not a hair's breadth (a_minus = 1.05 * a_plus)
+  assert.ok(g.params.w0 - w > 0.02, `depression too small: ${g.params.w0 - w}`);
 });
 
 test('stdpPairingSpikes places the post spike at the offset, pre at the period', () => {
