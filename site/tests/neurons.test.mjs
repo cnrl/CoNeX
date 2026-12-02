@@ -29,6 +29,7 @@ import {
   kwtaNarration,
   spikeTimes,
   firingStats,
+  patternReproduced,
 } from '../assets/js/models/neurons.js';
 
 const golden = JSON.parse(readFileSync(new URL('golden/neurons.json', import.meta.url), 'utf8'));
@@ -96,6 +97,15 @@ test('splashActive: 0.5 ms model-time window after a spike', () => {
   assert.equal(splashActive(10, null, 0.5), false, 'no spike -> inactive');
 });
 
+// The ELIF plate's first frame: v starts at v_rest, which is below v_reset, so
+// the old test (v <= v_reset) misreported "splashing". splashActive is driven by
+// the last spike time, so with no spike yet it is false even though v < v_reset.
+test('splashActive: first frame (v_rest < v_reset, no spike) is not splashing', () => {
+  const v_rest = -70, v_reset = -55;
+  assert.ok(v_rest < v_reset, 'precondition: v_rest is below v_reset');
+  assert.equal(splashActive(0, null, 0.5), false, 'no spike yet -> not splashing');
+});
+
 test('lifNarration: three regimes driven by the real flows (hand-computed)', () => {
   const p = { R: 0.5, tau: 20, v_rest: -70, threshold: -50 };
   // just spiked -> reset line
@@ -156,6 +166,18 @@ test('lifRateAnalytic is 0 at/below rheobase and positive above', () => {
   assert.equal(lifRateAnalytic(p, ir), 0.0);
   assert.equal(lifRateAnalytic(p, ir - 0.1), 0.0);
   assert.ok(lifRateAnalytic(p, ir + 0.1) > 0);
+});
+
+// The LIF plate's default (I=65 pA) fires: v_ss = v_rest + R*I = -37.5 mV is
+// above the -50 mV threshold, so the steady-state line sits above the firing
+// range and the v plot must include it in its y-range to be visible.
+test('LIF plate default: v_ss is above threshold and the neuron fires', () => {
+  const p = { R: 0.5, tau: 20.0, threshold: -50.0, v_reset: -55.0, v_rest: -70.0 };
+  const I = 65.0;
+  const vss = p.v_rest + p.R * I;
+  assert.ok(vss > p.threshold, `v_ss ${vss} should be above threshold ${p.threshold}`);
+  const r = simulate('lif', p, I, 1000, 0.1, p.v_rest);
+  assert.ok(r.spikes.some(Boolean), 'default LIF should fire');
 });
 
 // --- ELIF ---
@@ -245,15 +267,20 @@ test('aelifStep matches golden aelif_step trace (v and omega)', () => {
   assert.deepEqual(r.spikes, S.aelif_step.spikes);
 });
 
-test('aelifNarration: adaptation vs input, driven by the real quantities (hand-computed)', () => {
-  const p = { R: 0.5, tau: 20, v_rest: -70, threshold: 0 };
+test('aelifNarration: reports the real dv/dt direction, naming the cause when falling', () => {
+  const p = { R: 0.5, tau: 20, v_rest: -70, threshold: 0, delta: 2, theta_rh: -50 };
   const I = 65;
   // just spiked -> reset line
   assert.equal(aelifNarration({ v: -55, omega: 5, p, I, splashing: true }), 'threshold crossed: spike, reset to v_reset');
-  // w below I -> input wins -> rises
-  assert.equal(aelifNarration({ v: -60, omega: 10, p, I, splashing: false }), 'input beats adaptation: v rises toward threshold');
-  // w above I -> adaptation wins -> pulled down
+  // v well below threshold, w below I: drive+leak+exp > 0 -> rising
+  //   drive=0.5*(65-10)=27.5, leak=-10, exp~0.01 -> +17.5
+  assert.equal(aelifNarration({ v: -60, omega: 10, p, I, splashing: false }), 'input beats adaptation and leak: v rises toward threshold');
+  // v below threshold but w above I: falling, and adaptation is the cause
+  //   drive=0.5*(65-80)=-7.5, leak=-10, exp~0.01 -> -17.5, and omega>I
   assert.equal(aelifNarration({ v: -60, omega: 80, p, I, splashing: false }), 'adaptation w exceeds input: v is pulled down, firing slows');
+  // v near threshold, w below I: falling, but the LEAK is the cause (not adaptation)
+  //   drive=0.5*(65-60)=2.5, leak=-18, exp~0.74 -> -14.8, and omega<=I
+  assert.equal(aelifNarration({ v: -52, omega: 60, p, I, splashing: false }), 'leak pulls v back toward rest: v falls below threshold');
 });
 
 test('AELIF: N live steps equal the precomputed run bit-for-bit', () => {
@@ -285,6 +312,24 @@ test('fiCurve matches golden counts for lif, elif, aelif', () => {
     const got = fiCurve(model, p, currents, steps, dt);
     assert.deepEqual(got, S.fi_curves.counts[model], `fiCurve mismatch for ${model}`);
   }
+});
+
+// The f-I plate's measured rheobases (the numbers quoted in its note) come from
+// the real CoNeX dynamics: the smallest current on a 1 pA grid that fires over a
+// fixed 500 ms window. These are the physiological defaults the plate uses.
+test('f-I plate: measured rheobases on the 1 pA grid (LIF 41, ELIF 37, AELIF 37 pA)', () => {
+  const dt = 0.1, steps = Math.round(500 / dt);
+  const base = { R: 0.5, tau: 20.0, v_reset: -55.0, v_rest: -70.0, delta: 2.0, theta_rh: -50.0, alpha: 0.0, beta: 60.0, w_tau: 30.0 };
+  const rheobase = (model, p) => {
+    for (let c = 0; c <= 120; c++) {
+      const r = simulate(model, p, c, steps, dt, p.v_rest);
+      if (r.spikes.some(Boolean)) return c;
+    }
+    return null;
+  };
+  assert.equal(rheobase('lif', { ...base, threshold: -50.0 }), 41, 'LIF rheobase');
+  assert.equal(rheobase('elif', { ...base, threshold: 0.0 }), 37, 'ELIF rheobase');
+  assert.equal(rheobase('aelif', { ...base, threshold: 0.0 }), 37, 'AELIF rheobase');
 });
 
 // --- KWTA ---
@@ -416,6 +461,56 @@ test('voltage homeostasis matches golden v and exhaustion traces', () => {
   traceClose(exhTrace, S.homeostasis_voltage.exhaustion);
 });
 
+// The plate's default regime: with I_base 55 pA (above the LIF rheobase) both
+// modes keep firing and stay bounded. The voltage rule is an undamped
+// integrator, so its target must sit just below threshold; this test pins that
+// the chosen default (target -52.5 mV) does not silence or run away.
+function mulberry32(seed) {
+  let s = seed >>> 0;
+  return function next() {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t ^ (t >>> 14)) >>> 0) / 4294967296);
+  };
+}
+function plateHomeostasis(type, opts, I_base, I_amp, steps) {
+  const p = { R: 0.5, tau: 20.0, threshold: -50.0, v_reset: -55.0, v_rest: -70.0 };
+  const size = 8, dt = 0.1;
+  const vs = new Array(size).fill(p.v_rest);
+  const thresholds = new Array(size).fill(p.threshold);
+  const hos = type === 'activity'
+    ? Array.from({ length: size }, () => makeActivityHomeostasis(opts))
+    : Array.from({ length: size }, () => makeVoltageHomeostasis(opts));
+  const rng = { next: mulberry32(1) };
+  let iteration = 0, spikes = 0, vmax = -Infinity, vmin = Infinity;
+  for (let i = 0; i < steps; i++) {
+    iteration++;
+    for (let j = 0; j < size; j++) {
+      const I = I_base + rng.next() * I_amp;
+      const pj = type === 'activity' ? { ...p, threshold: thresholds[j] } : p;
+      const r = lifStep({ v: vs[j] }, pj, I, dt);
+      vs[j] = r.v;
+      if (r.spike) spikes++;
+      if (type === 'activity') thresholds[j] = hos[j].step(r.spike, thresholds[j], iteration);
+      else vs[j] = hos[j].step(vs[j]);
+      vmax = Math.max(vmax, vs[j]); vmin = Math.min(vmin, vs[j]);
+    }
+  }
+  return { rate: spikes / (size * (steps * dt / 1000)), vmax, vmin };
+}
+test('homeostasis defaults: activity mode keeps firing and the threshold stays bounded', () => {
+  const r = plateHomeostasis('activity',
+    { activity_rate: 1, window_size: 1000, updating_rate: 0.2, decay_rate: 1.0 }, 55, 10, 10000);
+  assert.ok(r.rate > 0, `activity default should fire, got ${r.rate} Hz`);
+  assert.ok(r.vmax < 0, `activity default v must stay below 0 mV, got ${r.vmax}`);
+});
+test('homeostasis defaults: voltage mode keeps firing and v stays bounded (no runaway)', () => {
+  const r = plateHomeostasis('voltage', { target_voltage: -52.5, eta_ip: 0.001 }, 55, 10, 10000);
+  assert.ok(r.rate > 0, `voltage default should fire, got ${r.rate} Hz`);
+  assert.ok(r.vmax < 0, `voltage default v must stay below 0 mV (no runaway), got ${r.vmax}`);
+});
+
 // --- Physiological cases (Gerstner Table 6.1 units) ---
 // The golden physiological networks are built with dtype=torch.float64, so the JS
 // (float64) mirror matches to ~1e-12 mV. Tolerance 1e-6 mV is far below any
@@ -480,37 +575,76 @@ test('Delayed: first spike much later than Tonic', () => {
   assert.ok(d.first_t > 3 * t.first_t, `Delayed first spike ${d.first_t} should be > 3*Tonic ${t.first_t}`);
 });
 
-// Bursting and Irregular do NOT reproduce their named patterns with CoNeX's AELIF
-// at dt=0.1 ms: both fire nearly regularly (low CV, no ISI clusters). These tests
-// assert the ACTUAL (non-bursting, non-irregular) behavior so the plate can label
-// the rows honestly. See DOUBTS.
-test('Bursting: NOT reproduced (fires nearly regularly, low CV)', () => {
+// With beta = b/dt (the golden rows), Bursting and Irregular DO reproduce their
+// named patterns: the ISI distribution is two-cluster (CV > 1).
+test('Bursting: reproduced (two-cluster ISI distribution, CV > 1)', () => {
   const s = rowStats('Bursting');
-  assert.ok(s.cv < 0.2, `Bursting CV=${s.cv} is low -> not a two-cluster ISI distribution`);
+  assert.ok(s.cv > 1, `Bursting CV=${s.cv} should be > 1 (bursty)`);
 });
 
-test('Irregular: NOT reproduced (fires nearly regularly, low CV)', () => {
+test('Irregular: reproduced (irregular ISIs, CV > 1)', () => {
   const s = rowStats('Irregular');
-  assert.ok(s.cv < 0.2, `Irregular CV=${s.cv} is low -> ISIs are not irregular`);
+  assert.ok(s.cv > 1, `Irregular CV=${s.cv} should be > 1 (irregular)`);
+});
+
+// Every Table 6.1 row, loaded with beta = b/dt, reproduces its named pattern
+// under the plate's own criteria (patternReproduced).
+test('all seven Table 6.1 rows reproduce their named pattern (beta = b/dt)', () => {
+  for (const name of Object.keys(S.phys_aelif)) {
+    assert.ok(patternReproduced(name, rowStats(name)), `${name} should reproduce at beta = b/dt`);
+  }
+});
+
+// The plate loads its rows from TABLE61 (neurons.js), not from the golden. The
+// pattern tests above use the golden params (S.phys_aelif), so TABLE61 could
+// drift from the verified rows unnoticed. This test pins TABLE61 to the golden:
+// every field the plate sets must equal the golden row's params exactly, the
+// plate's I must equal the golden current, and each TABLE61 row run through
+// simulate() must reproduce its named pattern.
+test('TABLE61 rows equal the golden rows and each reproduces its pattern', () => {
+  const names = Object.keys(S.phys_aelif);
+  assert.deepEqual(Object.keys(TABLE61).sort(), [...names].sort(),
+    'TABLE61 must have exactly the seven golden pattern rows');
+  for (const name of names) {
+    const g = S.phys_aelif[name];
+    const row = TABLE61[name];
+    // Every parameter the plate sets must match the golden row exactly.
+    for (const field of ['tau', 'alpha', 'w_tau', 'beta', 'v_reset']) {
+      assert.equal(row[field], g.params[field],
+        `TABLE61[${name}].${field} (${row[field]}) must equal the golden (${g.params[field]})`);
+    }
+    // The plate's current must equal the golden current.
+    assert.equal(row.I, g.current,
+      `TABLE61[${name}].I (${row.I}) must equal the golden current (${g.current})`);
+    // Run the TABLE61 row (not the golden) through simulate() and check the
+    // pattern. Shared fields come from the golden; the plate-set fields come
+    // from TABLE61, so a drift in TABLE61 changes the run.
+    const shared = { R: g.params.R, threshold: g.params.threshold, v_rest: g.params.v_rest,
+      delta: g.params.delta, theta_rh: g.params.theta_rh };
+    const p = { ...shared, tau: row.tau, alpha: row.alpha, w_tau: row.w_tau,
+      beta: row.beta, v_reset: row.v_reset };
+    const stats = firingStats(spikeTimes(simulate('aelif', p, row.I, g.steps, g.dt, p.v_rest).spikes, g.dt));
+    assert.ok(patternReproduced(name, stats),
+      `TABLE61[${name}] run through simulate() should reproduce "${name}" (n=${stats.n}, cv=${stats.cv})`);
+  }
 });
 
 // CoNeX's Euler step multiplies the whole adaptation update by dt/w_tau, so each
-// spike raises omega by beta*dt, not by beta as in Gerstner's AdEx. With the
-// jump restored to beta (beta scaled by 1/dt), the named patterns come back:
-// the ISI CV of Bursting and Irregular rises above 1, while the CoNeX jump
-// keeps them below 0.2.
+// spike raises omega by beta*dt. The golden rows use beta = b/dt (kick = b). If
+// beta is scaled back down by dt (kick = b*dt, the "CoNeX jump"), Bursting and
+// Irregular collapse to near-regular firing (CV < 0.2) and no longer reproduce.
 function rowCv(name, betaScale) {
   const g = S.phys_aelif[name];
   const r = simulate('aelif', { ...g.params, beta: g.params.beta * betaScale }, g.current, g.steps, g.dt, g.params.v_rest);
   return firingStats(spikeTimes(r.spikes, g.dt)).cv;
 }
 
-test('Bursting: ISI CV > 1 with jump b (beta/dt), < 0.2 with the CoNeX jump', () => {
-  assert.ok(rowCv('Bursting', 1 / 0.1) > 1, `Bursting CV=${rowCv('Bursting', 1 / 0.1)} should be > 1 with jump b`);
-  assert.ok(rowCv('Bursting', 1) < 0.2, `Bursting CV=${rowCv('Bursting', 1)} should be < 0.2 with the CoNeX jump`);
+test('Bursting: CV > 1 at beta = b/dt, < 0.2 with the CoNeX jump (beta scaled by dt)', () => {
+  assert.ok(rowCv('Bursting', 1) > 1, `Bursting CV=${rowCv('Bursting', 1)} should be > 1 at beta = b/dt`);
+  assert.ok(rowCv('Bursting', 0.1) < 0.2, `Bursting CV=${rowCv('Bursting', 0.1)} should be < 0.2 with the CoNeX jump`);
 });
 
-test('Irregular: ISI CV > 1 with jump b (beta/dt), < 0.2 with the CoNeX jump', () => {
-  assert.ok(rowCv('Irregular', 1 / 0.1) > 1, `Irregular CV=${rowCv('Irregular', 1 / 0.1)} should be > 1 with jump b`);
-  assert.ok(rowCv('Irregular', 1) < 0.2, `Irregular CV=${rowCv('Irregular', 1)} should be < 0.2 with the CoNeX jump`);
+test('Irregular: CV > 1 at beta = b/dt, < 0.2 with the CoNeX jump (beta scaled by dt)', () => {
+  assert.ok(rowCv('Irregular', 1) > 1, `Irregular CV=${rowCv('Irregular', 1)} should be > 1 at beta = b/dt`);
+  assert.ok(rowCv('Irregular', 0.1) < 0.2, `Irregular CV=${rowCv('Irregular', 0.1)} should be < 0.2 with the CoNeX jump`);
 });

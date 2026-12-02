@@ -17,14 +17,17 @@ export const meta = {
 export function mount(root, ui) {
   const { controls, figures, notes } = ui.layout(root);
   // Physiological units (neurons.js): v in mV, t in ms, I in pA, R in GOhm.
+  // The drive is chosen so the free-running rate (w=0) is well above rho and
+  // rho is reachable with w in [0,1]; w0 is set below the equilibrium weight so
+  // the first story is "inhibition grows until the rate falls to rho".
   const state = {
-    rho: 20, lr: 0.01, tau_s: 10, dt: 0.1, w0: 0.3,
-    f_pre: 30, f_exc: 100, I_exc: 260, I_inh: 400, tau_syn: 5, seed: 123,
-    window: 500, // ms kept on screen
+    rho: 35, lr: 0.05, tau_s: 10, dt: 0.1, w0: 0.1,
+    f_pre: 30, f_exc: 100, I_exc: 350, I_inh: 800, tau_syn: 5, seed: 123,
+    window: 5000, // ms kept on screen
   };
   const DT = state.dt;
 
-  ui.tryThis(figures, 'Try this: raise rho and watch the inhibitory weight shrink so the post rate climbs to the new target.');
+  ui.tryThis(figures, 'Try this: raise rho to 40 and watch the inhibitory weight shrink so the post rate climbs to the new target.');
 
   const hero = ui.hero(figures, { height: 300 });
   const ratePlot = ui.plot(figures, { height: 200, xLabel: 'time', xUnit: 'ms', yLabel: 'post rate', yUnit: 'Hz' });
@@ -45,7 +48,10 @@ export function mount(root, ui) {
     let n = 0;
     for (const s of spikeTimes) if (s >= lo) n++;
     while (spikeTimes.length && spikeTimes[0] < lo) spikeTimes.shift();
-    return n / (state.window / 1000);
+    // divide by the elapsed time until the window is full, so the rate is not
+    // under-reported right after a reset (when t < window)
+    const span = Math.min(t, state.window) / 1000;
+    return span > 0 ? n / span : 0;
   }
 
   function step() {
@@ -65,7 +71,10 @@ export function mount(root, ui) {
       weights: [w], pre_spike: [pre], post_spike: [post], pre_trace: [preT], post_trace: [postT],
       rho: state.rho, lr: state.lr, is_inhibitory: true, tau_s: state.tau_s,
     })[0];
-    w += dw;
+    // CoNeX's SimpleiSTDP has no weight bound; the plate clamps at 0 so the
+    // inhibition stays non-negative (a negative "inhibitory" weight would act
+    // as excitation and the rate could not be held at rho)
+    w = Math.max(0, w + dw);
     ring.push({ t, rate: rate(), w });
     t += DT;
     while (ring.length && ring[0].t < t - state.window) ring.shift();
@@ -165,11 +174,13 @@ export function mount(root, ui) {
   }
 
   // fill the window once so the figures are not empty before the first frame
-  for (let i = 0; i < Math.min(2000, Math.floor(state.window / DT)); i++) step();
+  for (let i = 0; i < Math.min(20000, Math.floor(state.window / DT)); i++) step();
   onFrame();
 
   const sec = ui.section(controls, 'iSTDP rule');
-  ui.slider(sec, { key: 'rho', label: 'rho (target rate)', unit: 'Hz', min: 1, max: 60, step: 1, value: state.rho, onInput: (v) => { state.rho = v; } });
+  // rho is only reachable when it lies between rate(w=1) and rate(w=0); for
+  // this drive that is ~22-42 Hz, so the slider stays inside it
+  ui.slider(sec, { key: 'rho', label: 'rho (target rate)', unit: 'Hz', min: 25, max: 40, step: 1, value: state.rho, onInput: (v) => { state.rho = v; } });
   ui.slider(sec, { key: 'lr', label: 'lr', unit: 'a.u.', min: 1e-5, max: 0.1, step: 1e-5, value: state.lr, onInput: (v) => { state.lr = v; } });
   ui.slider(sec, { key: 'tau_s', label: 'tau_s', unit: 'ms', min: 1, max: 50, step: 1, value: state.tau_s, onInput: (v) => { state.tau_s = v; } });
   ui.slider(sec, { key: 'w0', label: 'w0 (initial weight)', unit: 'a.u.', min: 0, max: 1, step: 0.05, value: state.w0, onInput: (v) => { state.w0 = v; liveHandle && liveHandle.reset(); } });
@@ -182,16 +193,16 @@ export function mount(root, ui) {
 
   let liveHandle = null;
   liveHandle = ui.live(controls, {
-    dt: DT, unit: 'ms', modelPerSecond: 100, windowSize: state.window,
+    dt: DT, unit: 'ms', modelPerSecond: 2000, windowSize: state.window,
     step, reset, onFrame,
   });
 
   hero.onResize(onFrame);
   ui.onTheme(onFrame);
 
-  ui.note(notes, `Symmetric inhibitory STDP (iSTDP) tunes the strength of inhibition so that a postsynaptic neuron settles at a target firing rate <var>rho</var>. Here the post neuron is a real CoNeX LIF driven by Poisson excitatory input and an inhibitory current through the iSTDP weight. When the post neuron fires above target the weight grows to suppress it; below target the weight shrinks. This is a homeostatic mechanism that stabilizes network activity around a set point. The hero shows the two inputs converging on the post neuron (the inhibitory synapse thickness is the weight) and a needle rate meter moving toward the target rho.`);
-  ui.equation(notes, `<var>dw</var> = lr · [ <var>pre_spike</var>·(<var>alpha</var> − <var>post_trace</var>)·sign + <var>pre_trace</var>·<var>post_spike</var> ], &nbsp; <var>alpha</var> = 2·<var>rho</var>·tau_s / 1000`);
-  ui.note(notes, `Input model: each excitatory spike adds a current of I_exc (pA) and each inhibitory (pre) spike adds w·I_inh (pA); both decay with time constant tau_syn (ms). The LIF is in mV/ms/pA (neurons.js, Gerstner et al. Table 6.1: R=0.5 GOhm, v_rest=−70 mV, threshold=0 mV). The values are chosen so the post rate sits in the 5-30 Hz range and the weight can move it toward rho; they are not from a specific dataset. The rate is measured over the last ${state.window} ms. ML analogy: a gain controller that adjusts a feedback weight to hold an output at a reference. The analogy breaks because the "error" is a spike trace versus a target, not a scalar loss, and the update is driven by spike timing.`);
+  ui.note(notes, `Symmetric inhibitory STDP (iSTDP) tunes the strength of inhibition so that a postsynaptic neuron settles at a target firing rate <var>rho</var>. Here the post neuron is a real CoNeX LIF driven by Poisson excitatory input and an inhibitory current through the iSTDP weight. When the post neuron fires above target the weight grows to suppress it; below target the weight shrinks. This is a homeostatic mechanism that stabilizes network activity around a set point. The hero shows the two inputs converging on the post neuron (the inhibitory synapse thickness is the weight) and a needle rate meter moving toward the target rho. The defaults start above target, so the first thing you see is the inhibition growing until the rate falls to rho.`);
+  ui.equation(notes, `<var>dw</var> = lr · [ <var>pre_spike</var>·(<var>alpha</var> − <var>post_trace</var>)·sign + <var>pre_trace</var>·<var>post_spike</var> ], &nbsp; <var>alpha</var> = 2·<var>rho</var>·tau_s / 1000, &nbsp; sign = −1 (inhibitory)`);
+  ui.note(notes, `Input model: each excitatory spike adds a current of I_exc (pA) and each inhibitory (pre) spike adds w·I_inh (pA); both decay with time constant tau_syn (ms). The LIF is in mV/ms/pA (neurons.js, Gerstner et al. Table 6.1: R=0.5 GOhm, v_rest=−70 mV, threshold=0 mV). The drive is chosen so the free-running rate (w=0) is well above rho and rho is reachable with w in [0,1]; the values are not from a specific dataset. CoNeX's SimpleiSTDP has no weight bound, so this plate clamps w at 0 (a negative "inhibitory" weight would act as excitation). The learning rate here (0.05) is 5000x the CoNeX default (1e-5) so the weight moves on a timescale a student can watch; the rule's form is unchanged. The rate is measured over the last ${state.window} ms. Because that rate is a delayed, noisy estimate, the weight does not settle to a single value but oscillates around its equilibrium — a property of any rate-based homeostatic controller, not a defect. ML analogy: a gain controller that adjusts a feedback weight to hold an output at a reference. The analogy breaks because the "error" is a spike trace versus a target, not a scalar loss, and the update is driven by spike timing.`);
   ui.code(notes, () => `from conex import SimpleiSTDP, PreTrace, PostTrace, LIF
 SimpleiSTDP(rho=${state.rho}, lr=${state.lr}, is_inhibitory=True)
 PreTrace(tau_s=${state.tau_s}); PostTrace(tau_s=${state.tau_s})

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
 import {
   HH_DEFAULTS,
   hhRates,
@@ -178,4 +180,158 @@ test('hhNarration: driven by the model state (hand-computed)', () => {
   assert.equal(hhNarration({ ...base, v: 10, i_Na: -30, h: 0.3 }), 'h closes: Na+ inactivates');
   assert.equal(hhNarration({ ...base, v: 10, i_Na: -30, h: 0.6 }), 'Na+ gates open: depolarization accelerates');
   assert.equal(hhNarration({ ...base, v: -65 }), 'at rest');
+});
+
+// ---------------------------------------------------------------------------
+// Plate drawing: the gate plot colours follow the ion, and the current plot
+// leaves headroom below the top-left legend. Mounts the real plate against a
+// minimal mock of the ui.js contract and inspects the recorded draw() calls.
+// ---------------------------------------------------------------------------
+
+function makeEl(tag = 'div') {
+  const e = {
+    tagName: tag, children: [], style: {}, attributes: {}, textContent: '',
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    appendChild(c) { e.children.push(c); return c; },
+    insertBefore(c, ref) {
+      const i = ref ? e.children.indexOf(ref) : -1;
+      if (i < 0) e.children.push(c); else e.children.splice(i, 0, c);
+      return c;
+    },
+    removeChild(c) { e.children = e.children.filter((x) => x !== c); return c; },
+    addEventListener() {}, removeEventListener() {},
+    setAttribute(k, v) { e.attributes[k] = v; },
+    getAttribute(k) { return e.attributes[k]; },
+    getBoundingClientRect() { return { left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 }; },
+    querySelector() { return makeEl(); }, querySelectorAll() { return []; },
+  };
+  return e;
+}
+
+function makeCtx() {
+  const state = {};
+  return new Proxy(state, {
+    get(t, prop) {
+      if (prop in t) return t[prop];
+      if (prop === 'measureText') return (s) => ({ width: String(s).length * 6 });
+      return () => {};
+    },
+    set(t, prop, v) { t[prop] = v; return true; },
+  });
+}
+
+globalThis.document = globalThis.document || {
+  createElement(tag) { return makeEl(tag); },
+  createElementNS(_ns, tag) { return makeEl(tag); },
+};
+globalThis.window = globalThis.window || { addEventListener() {}, removeEventListener() {} };
+
+function mulberry32(seed) {
+  let s = seed >>> 0;
+  return function next() {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// A minimal ui mock that records every plot draw() so a test can inspect the
+// series (label + colour) and the yRange the plate asked for.
+function makeUi() {
+  const ui = { _figures: [] };
+  ui.layout = (root) => {
+    const controls = makeEl('div');
+    const figures = makeEl('div');
+    const notes = makeEl('div');
+    root.appendChild(controls); root.appendChild(figures); root.appendChild(notes);
+    return { controls, figures, notes };
+  };
+  ui.section = (parent, title) => { const s = makeEl('section'); s.textContent = title; parent.appendChild(s); return s; };
+  const makeControl = (parent, opts) => {
+    let v = opts.value;
+    const c = { _listeners: [], get() { return v; }, set(x) { v = x; }, onInput(fn) { c._listeners.push(fn); } };
+    parent.appendChild(makeEl('input'));
+    return c;
+  };
+  ui.slider = (parent, opts) => makeControl(parent, opts);
+  ui.button = (parent, opts) => { const b = makeEl('button'); b.textContent = opts.label; b.onclick = opts.onClick; parent.appendChild(b); return b; };
+  const makeFigure = (parent, kind) => {
+    const fig = { kind, draws: [] };
+    ui._figures.push(fig);
+    parent.appendChild(makeEl('figure'));
+    return { draw(...args) { fig.draws.push(args); } };
+  };
+  ui.plot = (parent) => makeFigure(parent, 'plot');
+  ui.raster = (parent) => makeFigure(parent, 'raster');
+  ui.heatmap = (parent) => makeFigure(parent, 'heatmap');
+  ui.canvas = (parent, opts) => {
+    const canvas = makeEl('canvas');
+    const ctx = makeCtx();
+    canvas.getContext = () => ctx;
+    parent.appendChild(canvas);
+    const st = { canvas, ctx, width: 400, height: opts.height };
+    st.onResize = () => {};
+    return st;
+  };
+  ui.hero = (parent, opts) => { const st = ui.canvas(parent, opts); st.narration = () => {}; return st; };
+  ui.narration = (parent) => { const e = makeEl('p'); parent.appendChild(e); return { set() {}, get() { return ''; } }; };
+  ui.fitText = () => 0;
+  ui.tryThis = (parent, text) => { const e = makeEl('div'); e.textContent = text; parent.insertBefore(e, parent.firstChild); return e; };
+  ui.note = (parent, html) => { const e = makeEl('p'); e.innerHTML = html; parent.appendChild(e); return e; };
+  ui.equation = (parent, html) => { const e = makeEl('div'); e.innerHTML = html; parent.appendChild(e); return e; };
+  ui.code = (parent, fn) => { const e = makeEl('pre'); parent.appendChild(e); return e; };
+  ui.rng = (seed) => { const next = mulberry32(seed); return { next, normal() { return (next() - 0.5) * 2; } }; };
+  ui.color = () => '#000000';
+  ui.onTheme = () => {};
+  ui.live = (parent, opts) => {
+    const { dt, step, onFrame } = opts;
+    let t = 0;
+    for (let i = 0; i < 3; i++) { if (step) step(); t += dt; if (onFrame) onFrame(t); }
+    return { play() {}, pause() {}, playing() { return false; }, reset() {}, t: () => t };
+  };
+  return ui;
+}
+
+// Import the plate once (dynamic import is async; cache the promise).
+let hhPlatePromise = null;
+function hhPlate() {
+  if (!hhPlatePromise) {
+    const here = dirname(fileURLToPath(import.meta.url));
+    hhPlatePromise = import(pathToFileURL(join(here, '..', 'assets', 'plates', 'neuron-hh.js')).href);
+  }
+  return hhPlatePromise;
+}
+
+test('HH plate: gate plot colours follow the ion (m,h = Na, n = K)', async () => {
+  const mod = await hhPlate();
+  const ui = makeUi();
+  const root = makeEl('div');
+  mod.mount(root, ui);
+  const gateFig = ui._figures.find((f) => f.kind === 'plot' && f.draws.length && f.draws[0][0].some((s) => s.label === 'm'));
+  assert.ok(gateFig, 'gate plot not found');
+  const series = gateFig.draws[gateFig.draws.length - 1][0];
+  const byLabel = Object.fromEntries(series.map((s) => [s.label, s.color]));
+  // m and h are the Na+ gates -> the Na colour (c2); n is the K+ gate -> the K
+  // colour (c4). This is the same mapping the current plot and hero use.
+  assert.equal(byLabel.m, 'c2', 'm should be the Na colour (c2)');
+  assert.equal(byLabel.h, 'c2', 'h should be the Na colour (c2)');
+  assert.equal(byLabel.n, 'c4', 'n should be the K colour (c4)');
+});
+
+test('HH plate: current plot leaves headroom below the legend', async () => {
+  const mod = await hhPlate();
+  const ui = makeUi();
+  const root = makeEl('div');
+  mod.mount(root, ui);
+  const curFig = ui._figures.find((f) => f.kind === 'plot' && f.draws.length && f.draws[0][0].some((s) => s.label === 'I_Na'));
+  assert.ok(curFig, 'current plot not found');
+  const opts = curFig.draws[curFig.draws.length - 1][1];
+  const [yLo, yHi] = opts.yRange;
+  // The I_K peak reaches ~825 uA/cm2 at the default I = 10 uA/cm2 (measured by
+  // stepping the real model); the legend sits at the top of the plot. The range
+  // must extend well past the peak so a peak at the left edge does not run
+  // through the "I_Na I_K" labels.
+  assert.ok(yHi > 0 && yLo < 0, 'current plot yRange should be symmetric about 0');
+  assert.ok(yHi >= 1.2 * 825, `yHi ${yHi} should leave headroom above the ~825 uA/cm2 I_K peak`);
 });

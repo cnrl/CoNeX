@@ -104,12 +104,19 @@ export function mount(root, ui) {
     if (!last) return;
     const x = ring.map((s) => s.t);
     const xRange = [t - WINDOW, t];
+    // The threshold is 0 mV: the dashed line marks it, and the y-axis 0 tick
+    // plus the notes give its value. No on-plot label — the trace crosses 0 mV
+    // on every spike, so a left-edge label would run through the v trace.
     figV.draw([{ x, y: ring.map((s) => s.v), label: 'v', color: 'c1', style: 'line' }],
-      { xRange, yRange: [V_MIN, V_MAX], hlines: [{ y: P.threshold, label: 'threshold 0 mV' }] });
+      { xRange, yRange: [V_MIN, V_MAX], hlines: [{ y: P.threshold, label: '' }] });
+    // Gate colours follow the ion: m and h are the Na+ gates (c2, the Na colour
+    // used for I_Na and the Na pores), n is the K+ gate (c4, the K colour used
+    // for I_K and the K pores). The legend still labels m/h/n so the two Na
+    // gates stay distinguishable.
     figG.draw([
       { x, y: ring.map((s) => s.m), label: 'm', color: 'c2', style: 'line' },
-      { x, y: ring.map((s) => s.h), label: 'h', color: 'c4', style: 'line' },
-      { x, y: ring.map((s) => s.n), label: 'n', color: 'c5', style: 'line' },
+      { x, y: ring.map((s) => s.h), label: 'h', color: 'c2', style: 'line' },
+      { x, y: ring.map((s) => s.n), label: 'n', color: 'c4', style: 'line' },
     ], { xRange, yRange: [0, 1] });
     // symmetric auto range with a minimum span of 20 uA/cm2
     let cmax = 0;
@@ -117,7 +124,9 @@ export function mount(root, ui) {
       const c = hhCurrents(s, params());
       cmax = Math.max(cmax, Math.abs(c.i_Na), Math.abs(c.i_K));
     }
-    const cspan = Math.max(10, cmax * 1.1);
+    // 1.3x headroom keeps the I_K peaks below the top-left legend (a peak at
+    // the left edge would otherwise run through the "I_Na I_K" labels).
+    const cspan = Math.max(10, cmax * 1.3);
     figI.draw([
       { x, y: ring.map((s) => hhCurrents(s, params()).i_Na), label: 'I_Na', color: 'c2', style: 'line' },
       { x, y: ring.map((s) => hhCurrents(s, params()).i_K), label: 'I_K', color: 'c4', style: 'line' },
@@ -395,12 +404,7 @@ export function mount(root, ui) {
 
   function codeSnippet() {
     const p = params();
-    return `import os, sys
-# The editable CoNeX install points at the main checkout; this worktree has the
-# HH behavior, so put it (three levels up from this snippet) on the path first.
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
-
-import torch
+    return `import torch
 from pymonntorch import Network, NeuronGroup
 from conex.behaviors.neurons.neuron_types.hh_neurons import HH
 from conex.behaviors.network.time_resolution import TimeResolution

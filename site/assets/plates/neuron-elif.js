@@ -1,4 +1,4 @@
-import { DEFAULTS, elifStep, elifExpTerm, elifPhaseLine, elifFixedPoints, elifNarration, dropletCount } from '../js/models/neurons.js';
+import { DEFAULTS, elifStep, elifExpTerm, elifPhaseLine, elifFixedPoints, elifNarration, dropletCount, splashActive } from '../js/models/neurons.js';
 import { computeTicks } from '../js/core.js';
 
 export const meta = {
@@ -152,21 +152,29 @@ export function mount(root, ui) {
       pump: ui.color('c6'), coral: ui.color('c2'),
     };
     const mono = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
-    const splashing = vNow <= p.v_reset + 1e-9;
+    // splashing is true only within 0.5 ms of a real spike (not on the first
+    // frame, where v_rest can equal v_reset and the old test would misfire).
+    const splashing = splashActive(t, lastSpikeT, 0.5);
 
     // ---- left: phase line ----
     const split = W * 0.56;
     const M = { left: 40, right: 8, top: 16, bottom: 30 };
     const sx = (x) => M.left + ((x - phase.vMin) / (phase.vMax - phase.vMin)) * (split - M.left - M.right);
     const sy = (y) => (H - M.bottom) - ((y - phase.yLo) / (phase.yHi - phase.yLo)) * (H - M.bottom - M.top);
-    // take-off band: theta_rh .. theta_rh + 3*delta, on the SAME x scale as the curve
+    // take-off band: theta_rh .. theta_rh + 3*delta, on the SAME x scale as the
+    // curve. This is the point of the plate (the exponential take-off), so it is
+    // shaded clearly and labelled.
     const bandL = Math.max(phase.vMin, p.theta_rh);
     const bandR = Math.min(phase.vMax, p.theta_rh + 3 * p.delta);
     if (bandR > bandL) {
       ctx.fillStyle = pal.pump;
-      ctx.globalAlpha = 0.12;
+      ctx.globalAlpha = 0.22;
       ctx.fillRect(sx(bandL), M.top, sx(bandR) - sx(bandL), H - M.bottom - M.top);
       ctx.globalAlpha = 1;
+      // label at the bottom of the band (the top is taken by the theta_rh marker)
+      ctx.fillStyle = pal.pump; ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.fillText('take-off', (sx(bandL) + sx(bandR)) / 2, H - M.bottom - 2);
     }
     // frame
     ctx.strokeStyle = pal.rule; ctx.lineWidth = 1;
@@ -340,7 +348,7 @@ export function mount(root, ui) {
     const ys = ring.map((s) => s.v);
     figV.draw([{ x: xs, y: ys, label: 'v', color: 'c1', style: 'line' }],
       { xRange: [t - WINDOW, t], hlines: [{ y: p.threshold, label: 'threshold' }] });
-    hero.narration(elifNarration({ v: state.v, p, I, splashing: state.v <= p.v_reset + 1e-9 }));
+    hero.narration(elifNarration({ v: state.v, p, I, splashing: splashActive(t, lastSpikeT, 0.5) }));
   }
 
   function codeSnippet() {

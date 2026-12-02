@@ -309,6 +309,72 @@ def scenario_rstdp(reward):
     }
 
 
+def scenario_rstdp_delayed(reward, reward_delay, steps=1200):
+    """The plate's delayed-reward protocol on a 1x1 synapse.
+
+    One causal pairing every `period` ms (pre at k*period, post at k*period +
+    offset). The payoff arrives `reward_delay` ms AFTER the post spike, so the
+    eligibility trace has decayed before the (delayed) dopamine converts it into
+    a weight change. hard_bound keeps the weight in [0, 1]. Records the full
+    weight / eligibility / dopamine trajectory.
+    """
+    period, offset = 400, 2
+    net = make_net()
+    net.add_behavior(0, TimeResolution(dt=1.0))
+    net.add_behavior(1, Payoff(initial_payoff=0.0))
+    net.add_behavior(2, Dopamine(tau_dopamine=20.0))
+    pre = lif_group(net, 1, "pre")
+    post = lif_group(net, 1, "post")
+    SynapseGroup(
+        net=net, src=pre, dst=post, tag="Proximal",
+        behavior=[
+            SynapseInit(),
+            WeightInitializer(mode=0.5),
+            SimpleDendriticInput(current_coef=1),
+            PreSpikeCatcher(),
+            PostSpikeCatcher(),
+            PreTrace(tau_s=10.0),
+            PostTrace(tau_s=10.0),
+            SimpleRSTDP(a_plus=0.01, a_minus=0.002, tau_c=50.0,
+                        w_min=0.0, w_max=1.0,
+                        positive_bound="hard_bound", negative_bound="hard_bound"),
+        ],
+    )
+    net.initialize(info=False)
+    syn = net.SynapseGroups[0]
+    reward_t = offset + reward_delay
+    rec = {"w": [], "c": [], "dopamine": [], "pre_spikes": [], "post_spikes": [], "payoff": []}
+    for t in range(steps):
+        pre_s = 1 if t % period == 0 else 0
+        post_s = 1 if (t - offset) % period == 0 and t >= offset else 0
+        payoff = reward if (t - reward_t) % period == 0 and t >= reward_t else 0.0
+        net.payoff = payoff
+        pre.spikes = torch.tensor([pre_s], dtype=torch.bool)
+        post.spikes = torch.tensor([post_s], dtype=torch.bool)
+        net.simulate_iteration()
+        rec["w"].append(float(syn.weights.item()))
+        rec["c"].append(float(syn.c.item()))
+        rec["dopamine"].append(float(net.dopamine_concentration))
+        rec["pre_spikes"].append(pre_s)
+        rec["post_spikes"].append(post_s)
+        rec["payoff"].append(payoff)
+    # the 1x1 weight/eligibility are scalars per step (not nested lists)
+    return {
+        "params": {
+            "a_plus": 0.01, "a_minus": 0.002, "tau_c": 50.0, "tau_s": 10.0,
+            "dt": 1.0, "w0": 0.5, "tau_dopamine": 20.0,
+            "period": period, "offset": offset, "reward_delay": reward_delay,
+            "w_min": 0.0, "w_max": 1.0, "bound": "hard_bound",
+        },
+        "weights": rec["w"],
+        "eligibility": rec["c"],
+        "dopamine": rec["dopamine"],
+        "pre_spikes": rec["pre_spikes"],
+        "post_spikes": rec["post_spikes"],
+        "payoff": rec["payoff"],
+    }
+
+
 def pattern_16x16():
     # digit-like stroke: a "7" drawn on a 16x16 grid, values in [0, 1]
     img = torch.zeros(16, 16)
@@ -483,7 +549,14 @@ def main():
         "stdp_protocol_neg": scenario_stdp_protocol(-10),
         "istdp": scenario_istdp(),
         "rstdp_reward": scenario_rstdp([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        "rstdp_punishment": scenario_rstdp([0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         "rstdp_noreward": scenario_rstdp([0.0] * 10),
+        # delayed-reward protocol (the plate's live model): the weight change
+        # shrinks as the reward delay grows, and stays within [0, 1].
+        "rstdp_delayed_reward_d0": scenario_rstdp_delayed(1.0, 0),
+        "rstdp_delayed_reward_d100": scenario_rstdp_delayed(1.0, 100),
+        "rstdp_delayed_reward_d300": scenario_rstdp_delayed(1.0, 300),
+        "rstdp_delayed_punishment_d100": scenario_rstdp_delayed(-1.0, 100),
         "encoders": scenario_encoders(),
         "connections": {**scenario_connections(), **scenario_connections_2d()},
     }

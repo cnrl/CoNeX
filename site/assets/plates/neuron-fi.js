@@ -8,10 +8,11 @@ export const meta = {
 };
 
 const P = { ...DEFAULTS };
-const STEPS = 5000;
-const CURRENTS = [20, 40, 60, 80, 100, 120]; // pA
-const MAX_I = CURRENTS[CURRENTS.length - 1];
-const FINE_STEP = 2; // pA, grid for the hero dial/bucket rate
+const DURATION = 500; // ms, fixed measurement window for every f-I point
+const I_STEP = 1;     // pA, sweep grid (fine enough to resolve the rheobase)
+const MAX_I = 120;    // pA
+const CURRENTS = [];
+for (let c = 0; c <= MAX_I; c += I_STEP) CURRENTS.push(c);
 
 export function mount(root, ui) {
   const { controls, figures, notes } = ui.layout(root);
@@ -38,14 +39,15 @@ export function mount(root, ui) {
     };
   }
 
-  // Firing rate in Hz = spikes / (total time in seconds).
+  // Firing rate in Hz = spikes / (total time in seconds), over a fixed DURATION.
   function rate(model, p, I, dt) {
-    const r = simulate(model, p, I, STEPS, dt, p.v_rest);
-    return r.spikes.reduce((a, b) => a + (b ? 1 : 0), 0) / (STEPS * dt / 1000);
+    const steps = Math.round(DURATION / dt);
+    const r = simulate(model, p, I, steps, dt, p.v_rest);
+    return r.spikes.reduce((a, b) => a + (b ? 1 : 0), 0) / (steps * dt / 1000);
   }
 
-  // Compute the f-I curves and a fine LIF rate curve (for the hero dial/bucket)
-  // once; the player then sweeps I and reveals the curves point by point.
+  // Compute the f-I curves once on a 1 pA grid (fine enough to resolve the
+  // rheobase); the player then sweeps I and reveals the curves point by point.
   let runData = null;
   function computeRun() {
     const b = base();
@@ -55,14 +57,12 @@ export function mount(root, ui) {
     const aelif = { ...b, threshold: cThExp.get() };
     const series = [];
     const colors = { lif: 'c1', elif: 'c2', aelif: 'c4' };
+    const rheobase = {};
     for (const [model, p] of [['lif', lif], ['elif', elif], ['aelif', aelif]]) {
-      series.push({
-        x: CURRENTS.slice(),
-        y: CURRENTS.map((c) => rate(model, p, c, dt)),
-        label: model.toUpperCase(),
-        color: colors[model],
-        style: 'line',
-      });
+      const y = CURRENTS.map((c) => rate(model, p, c, dt));
+      // rheobase = smallest current on the grid that fires (0 if none does)
+      rheobase[model] = y.findIndex((r) => r > 0) < 0 ? null : CURRENTS[y.findIndex((r) => r > 0)];
+      series.push({ x: CURRENTS.slice(), y, label: model.toUpperCase(), color: colors[model], style: 'line' });
     }
     // Analytic LIF rate. lifRateAnalytic returns 1/ms (kHz); convert to Hz.
     series.push({
@@ -73,25 +73,18 @@ export function mount(root, ui) {
       style: 'dots',
     });
     const maxRate = Math.max(...series.flatMap((s) => s.y), 1);
-    // Fine LIF rate curve on a 2 pA grid, for the hero dial and bucket.
-    const fineI = [];
-    const fineRate = [];
-    for (let c = 0; c <= MAX_I; c += FINE_STEP) {
-      fineI.push(c);
-      fineRate.push(rate('lif', lif, c, dt));
-    }
-    runData = { lif, series, maxRate, fineI, fineRate };
+    runData = { lif, series, maxRate, rheobase };
   }
 
-  // Interpolate the fine LIF rate at an arbitrary current I (pA).
+  // LIF rate at an arbitrary current I (pA), interpolated on the 1 pA grid.
   function rateAt(I) {
-    const { fineI, fineRate } = runData;
-    if (I <= fineI[0]) return fineRate[0];
-    if (I >= fineI[fineI.length - 1]) return fineRate[fineRate.length - 1];
-    const k = I / FINE_STEP;
-    const lo = Math.floor(k);
-    const f = k - lo;
-    return fineRate[lo] * (1 - f) + fineRate[lo + 1] * f;
+    const { series } = runData;
+    const y = series[0].y;
+    if (I <= 0) return y[0];
+    if (I >= MAX_I) return y[y.length - 1];
+    const lo = Math.floor(I);
+    const f = I - lo;
+    return y[lo] * (1 - f) + y[lo + 1] * f;
   }
 
   // --- figures ---
@@ -107,13 +100,15 @@ export function mount(root, ui) {
   Units: v in mV, t in ms, I in pA, R in GOhm. The hero sweeps the current with a dial; the small bucket
   is a real LIF stepped at the current <var>I</var> (slowed for visibility), so it fills and resets at the
   true rate <var>f</var>(<var>I</var>), and each point lands on the f-I curve as the sweep passes.`);
-  ui.note(notes, `For the default parameters the measured rheobases (smallest current that fires) are
-  LIF ≈ 40 pA, ELIF ≈ 36 pA and AELIF ≈ 36 pA. So ELIF and AELIF start firing at a lower current than
-  LIF: the exponential term pushes them over threshold sooner. AELIF's adaptation current <var>w</var> does
-  not lower the onset but slows the rate once firing starts, so its curve sits below ELIF's. CoNeX has
-  no refractory period, which is why the LIF reaches ~400 Hz at 120 pA. The <b>dt slider</b> shows the
-  Euler discretization: a large <var>dt</var> changes the measured rate and can even change whether a neuron
-  fires at all, because the update is a first-order approximation.
+  ui.note(notes, `For the default parameters the measured rheobases (smallest current that fires, on the
+  1 pA grid) are LIF ≈ 41 pA, ELIF ≈ 37 pA and AELIF ≈ 37 pA. So ELIF and AELIF start firing at a lower
+  current than LIF: the exponential term pushes them over threshold sooner. AELIF's adaptation current
+  <var>w</var> does not lower the onset but slows the rate once firing starts, so its curve sits below
+  ELIF's. CoNeX has no refractory period, which is why the LIF reaches ~400 Hz at 120 pA.
+  Note the three curves are not like-for-like: the LIF uses a −50 mV threshold while ELIF/AELIF use
+  0 mV (separate sliders), so the LIF's onset is partly a threshold choice, not only the exponential
+  term. The <b>dt slider</b> shows the Euler discretization: a large <var>dt</var> changes the measured rate
+  and can even change whether a neuron fires at all, because the update is a first-order approximation.
   ML analogy: the f-I curve is the neuron's "activation function" relating input to output rate; the
   analogy breaks because it is a dynamical, history-dependent rate, not a static function of the input.`);
   ui.code(notes, () => codeSnippet());
@@ -161,7 +156,9 @@ export function mount(root, ui) {
     // ---- left: current dial (semicircle) ----
     const dcx = W * 0.26, dcy = H * 0.62, dr = Math.min(70, W * 0.16);
     const frac = Math.max(0, Math.min(1, I / MAX_I));
-    const ang = Math.PI * (1 - frac); // PI (I=0) to 0 (I=MAX)
+    // The dial is a lower semicircle: I=0 at the left end (angle PI), I=MAX at
+    // the right end (angle 2*PI). The filled arc grows clockwise from PI.
+    const ang = Math.PI + Math.PI * frac;
     ctx.strokeStyle = pal.rule; ctx.lineWidth = 8;
     ctx.beginPath(); ctx.arc(dcx, dcy, dr, Math.PI, 2 * Math.PI); ctx.stroke();
     // filled arc up to the current I
@@ -171,7 +168,7 @@ export function mount(root, ui) {
     ctx.strokeStyle = pal.ink; ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(dcx, dcy);
-    ctx.lineTo(dcx + (dr - 6) * Math.cos(ang), dcy - (dr - 6) * Math.sin(ang));
+    ctx.lineTo(dcx + (dr - 6) * Math.cos(ang), dcy + (dr - 6) * Math.sin(ang));
     ctx.stroke();
     ctx.fillStyle = pal.ink; ctx.font = mono;
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
@@ -230,13 +227,14 @@ export function mount(root, ui) {
 
   function codeSnippet() {
     const b = base();
-    return `# f-I: for each current I, run the neuron and count spikes over ${STEPS} steps.
+    return `# f-I: for each current I, run the neuron for ${DURATION} ms and count spikes.
 from pymonntorch import Network, NeuronGroup
 from conex.behaviors.neurons.neuron_types.lif_neurons import LIF, ELIF, AELIF
 from conex.behaviors.neurons.specs import Fire
 from conex.behaviors.network.time_resolution import TimeResolution
 
-def fi(behavior, currents, steps=${STEPS}, dt=${b.dt}):
+def fi(behavior, currents, duration=${DURATION}, dt=${b.dt}):
+    steps = round(duration / dt)
     rates = []
     for I in currents:
         net = Network(behavior=[TimeResolution(dt=dt)])
@@ -246,7 +244,7 @@ def fi(behavior, currents, steps=${STEPS}, dt=${b.dt}):
         rates.append(pop.spikes.sum().item() / (steps * dt / 1000))   # Hz
     return rates
 
-currents = ${JSON.stringify(CURRENTS)}   # pA
+currents = list(range(0, ${MAX_I} + 1, 5))   # pA (the plate uses a 1 pA grid; 5 pA keeps this runnable)
 lif   = fi(LIF(R=${b.R}, threshold=${cThLif.get()}, tau=${b.tau}, v_reset=${b.v_reset}, v_rest=${b.v_rest}), currents)
 elif_ = fi(ELIF(R=${b.R}, threshold=${cThExp.get()}, tau=${b.tau}, v_reset=${b.v_reset}, v_rest=${b.v_rest},
                  delta=${b.delta}, theta_rh=${b.theta_rh}), currents)

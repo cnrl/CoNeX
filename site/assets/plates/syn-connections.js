@@ -93,7 +93,17 @@ export function mount(root, ui) {
 
   const hero = ui.hero(figures, { height: 300 });
   const inputHeat = ui.heatmap(figures, { rows: H, cols: W, label: 'input pattern (pre spikes)' });
-  const connHeat = ui.heatmap(figures, { rows: 16, cols: 16, label: 'connection pattern' });
+  const connHeat = ui.heatmap(figures, { rows: N, cols: 3, label: 'connection pattern' });
+
+  // Axis labels for the connection pattern: rows are pre (src), cols are post
+  // (dst) for dense/sparse/one2one; a shared kernel for conv2d/lateral/local2d.
+  function connLabel() {
+    if (state.type === 'dense' || state.type === 'sparse') return 'connection pattern (rows = pre, cols = post)';
+    if (state.type === 'one2one') return 'connection pattern (rows = pre, cols = post, diagonal)';
+    if (state.type === 'conv2d' || state.type === 'lateral') return 'shared kernel (rows = kh, cols = kw)';
+    if (state.type === 'local2d') return 'first post kernel (rows = kh, cols = kw)';
+    return 'pooling map (rows = H, cols = W)';
+  }
   const currentPlot = ui.plot(figures, { height: 180, xLabel: 'post neuron', xUnit: 'index', yLabel: 'current I', yUnit: 'a.u.' });
 
   let data = null; // { spikes, conn, contrib, current, nDst, yMax }
@@ -119,25 +129,30 @@ export function mount(root, ui) {
     const c1 = ui.color('c1'), c2 = ui.color('c2'), ink = ui.color('ink'), muted = ui.color('muted');
     ctx.clearRect(0, 0, Wd, Hh);
     const nDst = data.nDst;
-    const leftX = Wd * 0.5, rightX = Wd * 0.82;
+    const rightX = Wd * 0.82;
     const py = (d) => (Hh * (d + 0.5)) / nDst;
     const iy = (i) => (Hh * (Math.floor(i / W) + 0.5)) / H;
-    // Reserve a left margin for the pre index labels (measured) and space the
-    // columns by that width, so a 2-digit label never runs into the spike dot
-    // of the neighbouring column.
+    // Pre grid: labels 0..3 left-to-right (matching the input heatmap), a left
+    // margin for the index labels, columns spaced by label width + dot + gap.
     ctx.font = '9px ui-monospace, monospace';
     const labelW = ctx.measureText(String(N - 1)).width;
     const colGap = labelW + 12; // label + 6px dot + 6px gap
-    const gridRight = 2 + 6 + labelW + (W - 1) * colGap;
-    const ix = (i) => gridRight - (i % W) * colGap;
+    const gridLeft = 2 + labelW + 6;
+    const ix = (i) => gridLeft + (i % W) * colGap;
     const e = A.connProgress(t); // eased progress of the spike travel
+    // colour and thickness both scale with the connection's contribution to the
+    // post current (works for every type; for a shared kernel the per-connection
+    // weight is not a single number)
+    const contribMax = Math.max(1e-6, ...data.contrib.flat().map(Math.abs));
 
-    // connection lines (real pattern), thickness ~ contribution
+    // connection lines (real pattern)
     for (let d = 0; d < nDst; d++) for (let s = 0; s < N; s++) {
       if (!data.contrib[d][s]) continue;
-      ctx.strokeStyle = muted; ctx.lineWidth = 0.5 + Math.abs(data.contrib[d][s]) * 2;
-      ctx.globalAlpha = 0.3;
-      ctx.beginPath(); ctx.moveTo(ix(s), iy(s)); ctx.lineTo(leftX, py(d)); ctx.stroke();
+      const f = Math.abs(data.contrib[d][s]) / contribMax;
+      ctx.strokeStyle = mixHex(ui.color('paper'), c1, f);
+      ctx.lineWidth = 0.5 + f * 2;
+      ctx.globalAlpha = 0.5;
+      ctx.beginPath(); ctx.moveTo(ix(s), iy(s)); ctx.lineTo(rightX, py(d)); ctx.stroke();
     }
     ctx.globalAlpha = 1;
     // input grid cells (pre neurons)
@@ -150,14 +165,16 @@ export function mount(root, ui) {
     // travelling spike particles along each real connection
     for (let d = 0; d < nDst; d++) for (let s = 0; s < N; s++) {
       if (!data.contrib[d][s]) continue;
-      const x = ix(s) + (leftX - ix(s)) * e;
+      const x = ix(s) + (rightX - ix(s)) * e;
       const y = iy(s) + (py(d) - iy(s)) * e;
       ctx.fillStyle = c2; ctx.beginPath(); ctx.arc(x, y, 2.5, 0, Math.PI * 2); ctx.fill();
     }
-    // post neurons + current bars (fill with the eased progress)
+    // post neurons + current bars (fill with the eased progress); the bar is
+    // capped so it never runs off the right edge of the canvas
+    const barMax = Wd - rightX - 24;
     for (let d = 0; d < nDst; d++) {
       const val = data.current[d] * e;
-      const bw = (val / data.yMax) * (Wd * 0.3);
+      const bw = Math.min(barMax, (val / data.yMax) * barMax);
       ctx.fillStyle = c1;
       ctx.fillRect(bw >= 0 ? rightX : rightX - Math.abs(bw), py(d) - 4, Math.abs(bw), 8);
       ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(rightX - 6, py(d), 4, 0, Math.PI * 2); ctx.fill();
@@ -178,8 +195,9 @@ export function mount(root, ui) {
     ctx.fillStyle = ink; ctx.font = '11px system-ui, sans-serif'; ctx.textBaseline = 'top';
     ctx.textAlign = 'left'; ctx.fillText('pre', Wd * 0.02, Hh * 0.02);
     ctx.textAlign = 'right'; ctx.fillText('post', Wd * 0.98, Hh * 0.02);
-    // weight colour bar (0..1) for the connection pattern
-    const bx = Wd * 0.9, by = Hh * 0.5, bw2 = 10, bh = Hh * 0.4;
+    // contribution colour bar (0..1 of the largest |contribution|) in the
+    // top-right corner, clear of the post labels; the note names what it scales
+    const bx = Wd - 22, by = Hh * 0.12, bw2 = 8, bh = Hh * 0.3;
     const grad = typeof ctx.createLinearGradient === 'function' ? ctx.createLinearGradient(0, by + bh, 0, by) : null;
     if (grad && typeof grad.addColorStop === 'function') {
       grad.addColorStop(0, ui.color('paper')); grad.addColorStop(1, c1); ctx.fillStyle = grad;
@@ -187,8 +205,21 @@ export function mount(root, ui) {
     ctx.fillRect(bx, by, bw2, bh);
     ctx.strokeStyle = ink; ctx.lineWidth = 1; ctx.strokeRect(bx, by, bw2, bh);
     ctx.fillStyle = muted; ctx.font = '9px ui-monospace, monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText('1', bx + bw2 + 3, by);
-    ctx.fillText('0', bx + bw2 + 3, by + bh);
+    ctx.fillText('1', bx + bw2 + 2, by);
+    ctx.fillText('0', bx + bw2 + 2, by + bh);
+  }
+
+  // Blend two hex colors; t in [0,1]. (ui.js keeps its own copy private.)
+  function mixHex(a, b, t) {
+    const pa = hexRgb(a), pb = hexRgb(b);
+    const c = pa.map((v, i) => Math.round(v + (pb[i] - v) * t));
+    return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+  }
+  function hexRgb(s) {
+    const m = s.match(/^#([0-9a-f]{6})$/i);
+    if (!m) return [128, 128, 128];
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
   }
 
   function renderAt(t) {
@@ -196,7 +227,12 @@ export function mount(root, ui) {
     curT = t;
     const e = ui.ease(t); // tween the current bars and the plot with the same easing
     inputHeat.draw(data.spikes, { min: 0, max: 1 });
-    connHeat.draw(data.conn.values, { min: 0, max: 1 });
+    // the connection pattern has a different shape per type (dense 16x3,
+    // conv2d 3x3, ...); pass the real rows/cols so it is not padded to 16x16
+    connHeat.draw(data.conn.values, {
+      min: 0, max: 1, rows: data.conn.rows, cols: data.conn.cols,
+      label: connLabel(),
+    });
     const xs = data.current.map((_, i) => i);
     currentPlot.draw(
       [{ x: xs, y: data.current.map((v) => v * e), label: 'current', color: 'c1', style: 'bars' }],
@@ -252,7 +288,7 @@ export function mount(root, ui) {
   hero.onResize(() => renderAt(curT));
   ui.onTheme(() => renderAt(curT));
 
-  ui.note(notes, `These are the ways CoNeX turns pre-synaptic spikes into a post-synaptic current <var>I</var>. <b>Dense</b> connects every pre to every post; <b>sparse</b> keeps only a fraction (density); <b>one-to-one</b> pairs each pre with one post; <b>conv2d</b> and <b>lateral</b> share a small kernel across space; <b>local2d</b> gives each post its own kernel over its local patch; <b>average pool</b> downsamples by averaging. The sign of the current flips for an inhibitory source. The hero draws the real connection pattern as lines; each active pre neuron's spike travels along its connection as a particle and fills the post-neuron current bar.`);
+  ui.note(notes, `These are the ways CoNeX turns pre-synaptic spikes into a post-synaptic current <var>I</var>. <b>Dense</b> connects every pre to every post; <b>sparse</b> keeps only a fraction (density); <b>one-to-one</b> pairs each pre with one post; <b>conv2d</b> and <b>lateral</b> share a small kernel across space; <b>local2d</b> gives each post its own kernel over its local patch; <b>average pool</b> downsamples by averaging. The sign of the current flips for an inhibitory source. The hero draws the real connection pattern as lines (coloured and thickened by each connection's contribution to the post current); each active pre neuron's spike travels along its connection as a particle and fills the post-neuron current bar. The "connection pattern" heatmap shows the actual weight matrix (rows = pre, cols = post) for dense/sparse/one-to-one, or the shared kernel for conv2d/lateral/local2d.`);
   ui.equation(notes, `<var>I</var> = current_coef · current_type · calculate_input, &nbsp; current_type = −1 if inhibitory else 1`);
   ui.note(notes, `The current is dimensionless (a.u.); the grid is 4x4 pixels. ML analogy: these are exactly the weight layouts of a dense layer, a sparse mask, an identity map, a convolution, a local (unshared) convolution, and a pooling layer. The analogy breaks because here the "input" is a spike (0/1), not a continuous activation, and the current feeds a spiking neuron rather than a linear unit.`);
   ui.code(notes, () => {

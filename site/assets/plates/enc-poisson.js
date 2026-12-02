@@ -1,8 +1,8 @@
 // Plate: Poisson & latency encoding of a 16x16 grayscale pattern.
-// Live mode (AMENDMENT 4): the encoder window is revealed step by step.
-// Hero: the input image on the left, a "spikes so far" grid on the right.
-// Every real spike flashes its own pixel (coral glow, decaying) and the
-// right grid accumulates the pattern, so the spikes are always on the pattern.
+// Live mode: the encoder is re-run for each window with a fresh random draw
+// (seed + window index, as calling the encoder again would be), so the raster
+// is a continuous stream rather than a repeated copy, and the "spikes so far"
+// grid accumulates the pattern over time (the "7" sharpens as it converges).
 import * as M from '../js/models/plasticity.js';
 import * as A from '../js/anim.js';
 
@@ -81,7 +81,7 @@ export function mount(root, ui) {
   const N = 256;
   const FLASH_MS = 150; // real-time ms a pixel's coral flash lasts
 
-  ui.tryThis(figures, 'Try this: switch encoder to Intensity2Latency and watch bright pixels spike sooner.');
+  ui.tryThis(figures, 'Try this: switch encoder to Intensity2Latency and watch bright pixels spike sooner. Or leave it on a rate code and watch the "7" get sharper as more windows accumulate.');
 
   const hero = ui.hero(figures, { height: 300 });
   const rasterFigIndex = figures.children.length;
@@ -99,52 +99,70 @@ export function mount(root, ui) {
   };
   addCaption(rasterFig, 'row = pixel (r*16 + c)');
   addCaption(inCanvas.canvas.parentElement, '1. Input intensity (0-1)');
-  const reconCap = addCaption(countCanvas.canvas.parentElement, '2. Accumulated spike count (last window)');
+  const reconCap = addCaption(countCanvas.canvas.parentElement, '2. Current window (fresh draw)');
 
   const state = { time_window: 30, ratio: 5 / 30, seed: 42, encoder: 'simple', threshold: 0.01 };
-  let data = null; // { spikes, T, maxCount, firstSpike }
+  let T = state.time_window;
   let t = 0;
   const flashMs = new Array(N).fill(-Infinity); // real time each pixel last spiked
+  const accCount = new Array(N).fill(0);        // total spikes per pixel so far (rate codes)
+  const accLatency = new Array(N).fill(0);      // first-spike value per pixel (latency)
+  let maxAccCount = 1;
+  const winCache = new Map();                   // window index -> spikes (fresh draw)
 
   const nowMs = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
 
   const setReconCaption = () => {
     if (!reconCap) return;
     reconCap.textContent = state.encoder === 'i2l'
-      ? '2. First-spike time (brighter = earlier = brighter pixel)'
-      : '2. Accumulated spike count (last window)';
+      ? '2. Current window: first-spike time (brighter = earlier)'
+      : '2. Current window (fresh draw)';
   };
 
-  function encode() {
-    const T = state.time_window;
-    const r = state.ratio;
-    const s = state.seed;
+  // The k-th window: a fresh encode. Rate codes use seed + k so each window is
+  // an independent draw (as calling the encoder again would be); i2l is
+  // deterministic, so every window is identical.
+  function windowSpikes(k) {
+    if (winCache.has(k)) return winCache.get(k);
     let spikes;
     if (state.encoder === 'i2l') spikes = M.intensity2Latency(img, { time_window: T, threshold: state.threshold });
-    else if (state.encoder === 'poisson') spikes = M.poisson(img, { time_window: T, ratio: r, seed: s });
-    else spikes = M.simplePoisson(img, { time_window: T, ratio: r, seed: s });
-    const counts = M.spikeCounts(spikes, N, T);
-    const firstSpike = M.firstSpikeTimes(spikes, N, T);
-    let maxCount = 1;
-    for (const c of counts) maxCount = Math.max(maxCount, c);
-    data = { spikes, T, maxCount, firstSpike };
+    else if (state.encoder === 'poisson') spikes = M.poisson(img, { time_window: T, ratio: state.ratio, seed: state.seed + k });
+    else spikes = M.simplePoisson(img, { time_window: T, ratio: state.ratio, seed: state.seed + k });
+    winCache.set(k, spikes);
+    return spikes;
   }
 
-  // The window is treated as periodic so the live reveal scrolls without a jump.
-  function spikeAt(tt, i) {
-    const s = ((tt % data.T) + data.T) % data.T;
-    return data.spikes[s * N + i];
-  }
-
-  function step() {
-    const now = nowMs();
-    for (let i = 0; i < N; i++) if (spikeAt(t, i)) flashMs[i] = now;
-    t += 1;
+  function encode() {
+    T = state.time_window;
+    winCache.clear();
   }
 
   function reset() {
     t = 0;
     flashMs.fill(-Infinity);
+    accCount.fill(0);
+    accLatency.fill(0);
+    maxAccCount = 1;
+    winCache.clear();
+  }
+
+  function step() {
+    const now = nowMs();
+    const k = Math.floor(t / T);
+    const local = t % T;
+    const sp = windowSpikes(k);
+    for (let i = 0; i < N; i++) {
+      if (sp[local * N + i]) {
+        flashMs[i] = now;
+        if (state.encoder === 'i2l') {
+          if (accLatency[i] === 0) accLatency[i] = 1 - local / T; // first spike only
+        } else {
+          accCount[i]++;
+          if (accCount[i] > maxAccCount) maxAccCount = accCount[i];
+        }
+      }
+    }
+    t += 1;
   }
 
   function renderInput() {
@@ -157,7 +175,6 @@ export function mount(root, ui) {
     const ctx = hero.ctx, W = hero.width, H = hero.height;
     const c1 = ui.color('c1'), c2 = ui.color('c2'), ink = ui.color('ink');
     ctx.clearRect(0, 0, W, H);
-    const T = data.T;
     const now = nowMs();
 
     const L = bandGeom(W, H, 0.05, 0.40);
@@ -180,11 +197,13 @@ export function mount(root, ui) {
     }
     ctx.globalAlpha = 1;
 
-    // "spikes so far" (right): builds up the pattern over the run
-    const mode = state.encoder === 'i2l' ? 'latency' : 'count';
-    const acc = M.accumulatedMap(data.spikes, N, T, t, mode);
-    drawGridAt(ctx, acc, R, 0, mode === 'latency' ? 1 : data.maxCount, c2);
-    drawColorBar(ctx, R, mode === 'latency' ? '0' : String(data.maxCount), mode === 'latency' ? String(T) : '0', ui.color);
+    // "spikes so far" (right): accumulated across windows, so the "7" sharpens
+    // as the per-pixel counts converge to their true rates.
+    const isLat = state.encoder === 'i2l';
+    const acc = isLat ? accLatency : accCount;
+    const hi = isLat ? 1 : maxAccCount;
+    drawGridAt(ctx, acc, R, 0, hi, c2);
+    drawColorBar(ctx, R, isLat ? '0' : String(Math.round(hi)), isLat ? String(T) : '0', ui.color);
 
     ctx.fillStyle = ink; ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     ctx.fillText('input image', L.x0 + 8 * L.cell, H * 0.95);
@@ -192,51 +211,63 @@ export function mount(root, ui) {
   }
 
   function drawCount() {
-    const T = data.T;
+    // the current window (a fresh draw), full
+    const k = Math.floor(t / T);
+    const sp = windowSpikes(k);
+    const isLat = state.encoder === 'i2l';
     let values, lo, hi;
-    if (state.encoder === 'i2l') {
-      // Latency code: the count is uniform (every pixel spikes once), so the
-      // pattern lives in the first-spike time. Map earlier -> brighter.
-      values = data.firstSpike.map((f) => (f >= T ? 0 : (T - f) / T));
+    if (isLat) {
+      const first = M.firstSpikeTimes(sp, N, T);
+      values = first.map((f) => (f >= T ? 0 : (T - f) / T));
       lo = 0; hi = 1;
     } else {
-      const counts = new Array(N).fill(0);
-      for (let tt = Math.max(0, t - T); tt < t; tt++) {
-        for (let i = 0; i < N; i++) if (spikeAt(tt, i)) counts[i]++;
-      }
-      values = counts; lo = 0; hi = data.maxCount;
+      const counts = M.spikeCounts(sp, N, T);
+      values = counts; lo = 0; hi = Math.max(1, ...counts);
     }
     const ctx = countCanvas.ctx;
     ctx.clearRect(0, 0, countCanvas.width, countCanvas.height);
-    drawGridAt(ctx, values, centerGeom(countCanvas.width, countCanvas.height), lo, hi, ui.color('c2'));
-    drawColorBar(ctx, centerGeom(countCanvas.width, countCanvas.height),
-      state.encoder === 'i2l' ? '0' : String(hi), state.encoder === 'i2l' ? String(T) : '0', ui.color);
+    const g = centerGeom(countCanvas.width, countCanvas.height);
+    drawGridAt(ctx, values, g, lo, hi, ui.color('c2'));
+    drawColorBar(ctx, g, isLat ? '0' : String(hi), isLat ? String(T) : '0', ui.color);
   }
 
   function onFrame() {
     drawHero();
     drawCount();
+    // the raster shows the current window (a fresh draw), revealed up to now
+    const k = Math.floor(t / T);
+    const local = t % T;
+    const sp = windowSpikes(k);
     const ticks = [];
-    for (let tt = Math.max(0, t - data.T); tt < t; tt++) {
-      for (let i = 0; i < N; i++) if (spikeAt(tt, i)) ticks.push([tt, i]);
-    }
-    raster.draw(ticks, N, data.T, { xRange: [t - data.T, t] });
+    for (let s = 0; s < local; s++) for (let i = 0; i < N; i++) if (sp[s * N + i]) ticks.push([s, i]);
+    raster.draw(ticks, N, T, { xRange: [0, T] });
     hero.narration(A.encNarration(state.encoder));
   }
 
   encode();
   setReconCaption();
   renderInput();
-  // fill the window once so the figures are not empty before the first frame
-  for (let i = 0; i < data.T; i++) step();
+  // fill one window so the figures are not empty before the first frame
+  for (let i = 0; i < T; i++) step();
   flashMs.fill(-Infinity); // no flash burst on the first frame
   onFrame();
 
   const sec = ui.section(controls, 'Encoder');
+  // time_window applies to every encoder; ratio/seed only to the rate codes,
+  // threshold only to Intensity2Latency. Show each encoder's own sliders.
   ui.slider(sec, { key: 'time_window', label: 'time_window', unit: 'steps', min: 10, max: 100, step: 1, value: 30, onInput: (v) => { state.time_window = v; encode(); reset(); liveHandle && liveHandle.reset(); } });
-  ui.slider(sec, { key: 'ratio', label: 'ratio', unit: 'a.u.', min: 0.05, max: 1.0, step: 0.05, value: 5 / 30, onInput: (v) => { state.ratio = v; encode(); reset(); liveHandle && liveHandle.reset(); } });
-  ui.number(sec, { key: 'seed', label: 'seed', unit: '', value: 42, onInput: (v) => { state.seed = v; encode(); reset(); liveHandle && liveHandle.reset(); } });
-  ui.slider(sec, { key: 'threshold', label: 'threshold', unit: 'a.u.', min: 0, max: 0.2, step: 0.01, value: 0.01, onInput: (v) => { state.threshold = v; encode(); reset(); liveHandle && liveHandle.reset(); } });
+  const rateBox = document.createElement('div');
+  const latBox = document.createElement('div');
+  sec.appendChild(rateBox); sec.appendChild(latBox);
+  ui.slider(rateBox, { key: 'ratio', label: 'ratio', unit: 'a.u.', min: 0.05, max: 1.0, step: 0.05, value: 5 / 30, onInput: (v) => { state.ratio = v; encode(); reset(); liveHandle && liveHandle.reset(); } });
+  ui.number(rateBox, { key: 'seed', label: 'seed', unit: '', value: 42, onInput: (v) => { state.seed = v; encode(); reset(); liveHandle && liveHandle.reset(); } });
+  ui.slider(latBox, { key: 'threshold', label: 'threshold', unit: 'a.u.', min: 0, max: 0.2, step: 0.01, value: 0.01, onInput: (v) => { state.threshold = v; encode(); reset(); liveHandle && liveHandle.reset(); } });
+  const syncControls = () => {
+    const isLat = state.encoder === 'i2l';
+    rateBox.style.display = isLat ? 'none' : '';
+    latBox.style.display = isLat ? '' : 'none';
+  };
+  syncControls();
   ui.select(sec, {
     key: 'encoder', label: 'encoder', value: 'simple',
     options: [
@@ -244,12 +275,12 @@ export function mount(root, ui) {
       { value: 'poisson', label: 'Poisson' },
       { value: 'i2l', label: 'Intensity2Latency' },
     ],
-    onInput: (v) => { state.encoder = v; encode(); setReconCaption(); reset(); liveHandle && liveHandle.reset(); },
+    onInput: (v) => { state.encoder = v; encode(); setReconCaption(); syncControls(); reset(); liveHandle && liveHandle.reset(); },
   });
 
   let liveHandle = null;
   liveHandle = ui.live(controls, {
-    dt: 1, unit: 'steps', modelPerSecond: 12, windowSize: data.T,
+    dt: 1, unit: 'steps', modelPerSecond: 12, windowSize: T,
     step, reset, onFrame,
   });
 
@@ -258,10 +289,10 @@ export function mount(root, ui) {
   hero.onResize(onFrame);
   ui.onTheme(() => { renderInput(); onFrame(); });
 
-  ui.note(notes, `A grayscale image (values 0-1) is turned into a spike train. <b>SimplePoisson</b> and <b>Poisson</b> are rate codes: a pixel with intensity <var>i</var> spikes at rate <var>i</var>·ratio, so brighter pixels fire more often. <b>Intensity2Latency</b> is a latency code: brighter pixels spike <i>sooner</i>, and the first spike carries the value. In the retina, ganglion cells encode light intensity both by firing rate and by response latency. The hero shows the input image on the left; every real spike flashes its own pixel, and the "spikes so far" grid on the right accumulates the pattern.`);
+  ui.note(notes, `A grayscale image (values 0-1) is turned into a spike train. <b>SimplePoisson</b> and <b>Poisson</b> are rate codes: a pixel with intensity <var>i</var> fires at a rate set by <var>i</var>·ratio, so brighter pixels fire more often. <b>Intensity2Latency</b> is a latency code: brighter pixels spike <i>sooner</i>, and the first spike carries the value. In the retina, ganglion cells encode light intensity both by firing rate and by response latency. Each window of time_window steps is a <b>fresh random draw</b> (seed + window index), so the raster is a continuous stream and the "spikes so far" grid on the right accumulates the pattern — the "7" sharpens as the per-pixel counts converge.`);
   ui.equation(notes, `<var>spike</var>(<var>t</var>) ~ Bernoulli(<var>i</var> · ratio) &nbsp;for SimplePoisson; &nbsp; intervals ~ Poisson(1 / (<var>i</var> · ratio)) &nbsp;for Poisson.`);
-  ui.note(notes, `The ratio is dimensionless (a.u.); time is in simulation steps. Note the <b>Poisson</b> encoder (the BindsNET method) samples the inter-spike <i>intervals</i> from a discrete Poisson distribution with mean 1/(<var>i</var>·ratio) steps (a zero interval becomes 1), then cumsums them to spike times. This is not the textbook Poisson process, whose intervals are exponential (continuous) or geometric (discrete); it is a BindsNET/CoNeX heuristic. ML analogy: this is like turning a continuous feature vector into a stochastic binary code. The analogy breaks because real neurons have refractory periods and adaptation that a per-step Bernoulli does not model.`);
-  ui.note(notes, `<b>Intensity2Latency</b> takes a <var>threshold</var>: pixels below it never spike. With <var>threshold</var> = 0 (the library default) black pixels are <i>not</i> silenced: they spike at the last step of the window. The default here is 0.01, so black pixels stay silent and the pattern reads cleanly.`);
+  ui.note(notes, `The ratio is dimensionless (a.u.); time is in simulation steps. Note the <b>Poisson</b> encoder (the BindsNET method) samples the inter-spike <i>intervals</i> from a discrete Poisson distribution with mean 1/(<var>i</var>·ratio) steps (a zero interval becomes 1), then cumsums them to spike times. Because a zero interval is bumped to 1, the realised rate is <i>below</i> <var>i</var>·ratio for large rates: at <var>i</var>·ratio = 1 the mean interval is 1 + P(0) = 1.37 steps, i.e. a rate of about 0.73, not 1. This is not the textbook Poisson process, whose intervals are exponential (continuous) or geometric (discrete); it is a BindsNET/CoNeX heuristic. ML analogy: this is like turning a continuous feature vector into a stochastic binary code. The analogy breaks because real neurons have refractory periods and adaptation that a per-step Bernoulli does not model.`);
+  ui.note(notes, `<b>Intensity2Latency</b> takes a <var>threshold</var>: pixels below it never spike. With <var>threshold</var> = 0 (the library default) black pixels are <i>not</i> silenced: they spike at the last step of the window. The default here is 0.01, so black pixels stay silent and the pattern reads cleanly. With the default <var>lower_trim</var>, CoNeX rescales the intensities so the dimmest non-silent pixel spikes last: the dimmest part of the "7" (the 0.6 stroke) is mapped to the lightest colour in "spikes so far", which is why it looks faint even though it is present.`);
   ui.code(notes, () => {
     const cls = state.encoder === 'i2l' ? 'Intensity2Latency' : state.encoder === 'poisson' ? 'Poisson' : 'SimplePoisson';
     const args = state.encoder === 'i2l'

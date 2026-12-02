@@ -1,4 +1,4 @@
-import { DEFAULTS, TABLE61, aelifStep, spikeTimes, firingStats, aelifNarration, dropletCount } from '../js/models/neurons.js';
+import { DEFAULTS, TABLE61, aelifStep, spikeTimes, firingStats, aelifNarration, dropletCount, patternReproduced } from '../js/models/neurons.js';
 
 export const meta = {
   id: 'neuron-aelif',
@@ -11,8 +11,6 @@ const P = { ...DEFAULTS };
 const DT = 0.1;      // ms, fixed integration step
 const WINDOW = 100;  // ms of model time kept on screen
 const MODEL_PER_SECOND = 100;
-// Rows whose named pattern is NOT reproduced by CoNeX's AELIF at dt=0.1 ms.
-const NOT_REPRODUCED = new Set(['Bursting', 'Irregular']);
 
 export function mount(root, ui) {
   const { controls, figures, notes } = ui.layout(root);
@@ -33,7 +31,8 @@ export function mount(root, ui) {
   const cDelta = ui.slider(sec, { key: 'delta', label: 'delta', unit: 'mV', min: 0.5, max: 10, step: 0.1, value: P.delta });
   const cTheta = ui.slider(sec, { key: 'theta_rh', label: 'theta_rh', unit: 'mV', min: -70, max: -30, step: 0.5, value: P.theta_rh });
   const cAlpha = ui.slider(sec, { key: 'alpha', label: 'alpha', unit: 'nS', min: -2, max: 2, step: 0.05, value: P.alpha });
-  const cBeta = ui.slider(sec, { key: 'beta', label: 'beta', unit: 'pA', min: 0, max: 100, step: 1, value: P.beta });
+  // beta is b/dt (see TABLE61); the Tonic row needs 600, so the range goes to 1000.
+  const cBeta = ui.slider(sec, { key: 'beta', label: 'beta', unit: 'pA', min: 0, max: 1000, step: 10, value: TABLE61['Tonic'].beta });
   const cWTau = ui.slider(sec, { key: 'w_tau', label: 'w_tau', unit: 'ms', min: 5, max: 300, step: 5, value: P.w_tau });
   const dtNote = document.createElement('p');
   dtNote.style.fontStyle = 'italic';
@@ -95,13 +94,15 @@ export function mount(root, ui) {
   ui.equation(notes, `<var>tau</var><sub>w</sub>·d<var>w</var>/d<var>t</var> = <var>alpha</var>·(<var>v</var>−<var>v</var><sub>rest</sub>) − <var>w</var> + <var>beta</var>·<var>tau</var><sub>w</sub>·spikes`);
   ui.note(notes, `The "Firing pattern" select loads the seven rows of Gerstner et al. Table 6.1 (R=0.5 GOhm,
   v<sub>rest</sub>=−70 mV, <var>theta</var><sub>rh</sub>=−50 mV, <var>delta</var>=2 mV, threshold=0 mV, dt=0.1 ms). The spike-detection
-  threshold of 0 mV is a simulation choice — the book gives no value for it. With the CoNeX equations
-  at dt=0.1 ms, Tonic, Adapting, Initial burst, Transient and Delayed reproduce their named patterns;
-  <b>Bursting and Irregular do not</b> (both fire nearly regularly), so they are labelled "not reproduced
-  at this dt". Note that CoNeX's Euler step multiplies the whole adaptation update by dt/w_tau, so
-  each spike raises <var>w</var> by <var>beta</var>·dt (0.7 pA here), not by <var>beta</var> as in Gerstner's
-  AdEx. ML analogy: <var>w</var> is a short-term "fatigue" state like a running average of recent
-  activity; the analogy breaks because it is a continuous dynamical variable, not a discrete counter.`);
+  threshold of 0 mV is a simulation choice — the book gives no value for it.
+  <b>CoNeX's convention for <var>beta</var>:</b> its Euler step multiplies the whole adaptation update by
+  dt/w_tau, so each spike raises <var>w</var> by <var>beta</var>·dt, not by <var>beta</var> as in Gerstner's AdEx.
+  The table rows therefore load <var>beta</var> = <var>b</var>/dt (e.g. <var>b</var>=7 pA → <var>beta</var>=70), which restores
+  Gerstner's spike kick <var>b</var> and makes all seven named patterns reproduce at dt=0.1 ms. The status
+  line recomputes the verdict from the measured spike statistics, so it says "not reproduced" if you
+  move a slider away from the row. ML analogy: <var>w</var> is a short-term "fatigue" state like a running
+  average of recent activity; the analogy breaks because it is a continuous dynamical variable, not a
+  discrete counter.`);
   ui.code(notes, () => codeSnippet());
 
   function applyPattern() {
@@ -203,7 +204,8 @@ export function mount(root, ui) {
     // w can be negative (e.g. Delayed); map a symmetric range around 0.
     const wMax = Math.max(10, Math.abs(wNow) * 1.2);
     const tw = Math.min(120, Math.max(72, W * 0.20));
-    const tx = Math.min(W - tw - 8, bx + bw + 24);
+    // Reserve ~52 px on the right for the "w = 0 pA" midline label.
+    const tx = Math.min(W - tw - 52, bx + bw + 24);
     const tcx = tx + tw / 2;
     const tTop = 110, tBot = 280;
     const tMid = (tTop + tBot) / 2;
@@ -224,11 +226,12 @@ export function mount(root, ui) {
     ctx.strokeStyle = pal.muted; ctx.setLineDash([3, 3]);
     ctx.beginPath(); ctx.moveTo(tx, tMid); ctx.lineTo(tx + tw, tMid); ctx.stroke();
     ctx.setLineDash([]);
-    // The midline label sits inside the tank (right-aligned to the right wall)
-    // so it is never cut at the right edge on a narrow canvas.
+    // The midline label sits just right of the tank: the drain pipe leaves the
+    // left wall at the midline, and the fill grows up/down from it, so the right
+    // side is the only spot that stays clear of both.
     ctx.fillStyle = pal.muted; ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    ctx.fillText('w = 0 pA', ui.fitText(ctx, 'w = 0 pA', tx + tw - 4, W, 'right'), tMid);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText('w = 0 pA', ui.fitText(ctx, 'w = 0 pA', tx + tw + 4, W, 'left'), tMid);
     ctx.fillStyle = pal.adapt; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
     ctx.fillText(`w = ${wNow.toFixed(2)} pA`, tcx, tTop - 6);
     ctx.fillStyle = pal.muted; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
@@ -274,6 +277,8 @@ from conex.behaviors.neurons.specs import Fire
 from conex.behaviors.network.time_resolution import TimeResolution
 
 net = Network(behavior=[TimeResolution(dt=${DT})])
+# beta is b/dt: CoNeX's Euler step multiplies the adaptation update by dt/w_tau,
+# so each spike raises omega by beta*dt = b (Gerstner's spike kick).
 pop = NeuronGroup(net=net, size=1, behavior=[
     AELIF(R=${p.R}, threshold=${p.threshold}, tau=${p.tau},
           v_reset=${p.v_reset}, v_rest=${p.v_rest},
@@ -289,16 +294,18 @@ net.simulate_iterations(1000)`;
   // On a parameter change: the live step picks up the new params on the next
   // step (no reset). The pattern select also sets the sliders, then run().
   function run() {
-    // Update the full-run status line from a fresh precomputed run.
+    // Update the full-run status line from a fresh precomputed run. The
+    // "reproduced" verdict is computed from the measured spike statistics, so
+    // it stays honest if the user moves a slider away from the table row.
     const p = params();
     const I = cI.get();
     const r = simulateAelif(p, I, 5000);
     const s = firingStats(spikeTimes(r.spikes, DT));
     const name = cPattern.get();
-    const reproduced = !NOT_REPRODUCED.has(name);
+    const reproduced = patternReproduced(name, s);
     const first = s.first_t == null ? '—' : s.first_t.toPrecision(4);
     status.textContent = `${name}: ${s.n} spikes in ${(5000 * DT).toPrecision(4)} ms, CV=${s.cv?.toPrecision(3) ?? '—'}, ` +
-      `first spike ${first} ms — ${reproduced ? 'pattern reproduced' : 'not reproduced at this dt'}`;
+      `first spike ${first} ms — ${reproduced ? 'pattern reproduced' : 'pattern not reproduced at these parameters'}`;
     frame();
   }
 

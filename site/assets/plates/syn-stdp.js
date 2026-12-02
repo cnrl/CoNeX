@@ -34,7 +34,7 @@ export function mount(root, ui) {
   ui.tryThis(figures, 'Try this: change the post offset and watch the weight rise (pre first) or fall (post first). Turn on <b>Sweep Δt</b> to build the STDP window from measured Δw dots.');
 
   const hero = ui.hero(figures, { height: 300 });
-  const tracePlot = ui.plot(figures, { height: 200, xLabel: 'time', xUnit: 'ms', yLabel: 'trace / weight', yUnit: 'a.u.' });
+  const tracePlot = ui.plot(figures, { height: 200, xLabel: 'time', xUnit: 'ms', yLabel: 'trace', yUnit: 'a.u.' });
   const weightPlot = ui.plot(figures, { height: 160, xLabel: 'time', xUnit: 's', yLabel: 'weight', yUnit: 'a.u.' });
   const windowPlot = ui.plot(figures, { height: 200, xLabel: 'delta t', xUnit: 'ms', yLabel: 'dw', yUnit: 'a.u.' });
 
@@ -361,29 +361,24 @@ export function mount(root, ui) {
     if (!hist.length) return;
     const ring = hist.slice(-state.window);
     const xs = ring.map((r) => r.t);
-    let yMin = Infinity, yMax = -Infinity;
-    for (const r of ring) {
-      yMin = Math.min(yMin, r.preT, r.postT, r.w);
-      yMax = Math.max(yMax, r.preT, r.postT, r.w);
-    }
-    yMin = Math.min(yMin, state.w_min); yMax = Math.max(yMax, state.w_max);
+    // traces only (0..1); the weight has its own plot below so the traces read clearly
     tracePlot.draw([
       { x: xs, y: ring.map((r) => r.preT), label: 'pre_trace', color: 'c1' },
       { x: xs, y: ring.map((r) => r.postT), label: 'post_trace', color: 'c2' },
-      { x: xs, y: ring.map((r) => r.w), label: 'weight', color: 'c3' },
-    ], { xRange: [t - state.window, t], yRange: [yMin, yMax * 1.05], hlines: [{ y: state.w_min, label: 'w_min' }, { y: state.w_max, label: 'w_max' }] });
+    ], { xRange: [t - state.window, t], yRange: [0, 1] });
     const b = (M.BOUNDS[state.bound] || M.noBound)(w, state.w_min, state.w_max);
     const winSeries = [{ x: windowBase.map((p) => p[0]), y: windowBase.map((p) => p[1] * b), label: 'STDP window', color: 'c1' }];
     if (state.sweep && sweepDots.length) {
       winSeries.push({ x: sweepDots.map((d) => d.dt), y: sweepDots.map((d) => d.dw), label: 'measured Δw', color: 'c5', style: 'dots' });
     }
     windowPlot.draw(winSeries, { xRange: [-60, 60], hlines: [{ y: 0, label: '0' }] });
-    // whole-run weight: every step since start, x in seconds, w0 as a dashed line
+    // whole-run weight on its own axis, with w0 and the (nominal) bounds
     const runX = hist.map((r) => r.t / 1000);
     const runY = hist.map((r) => r.w);
-    let rMin = Math.min(state.w0, ...runY), rMax = Math.max(state.w0, ...runY);
+    let rMin = Math.min(state.w0, state.w_min, ...runY), rMax = Math.max(state.w0, state.w_max, ...runY);
     const rPad = Math.max(0.002, (rMax - rMin) * 0.15);
-    weightPlot.draw([{ x: runX, y: runY, label: 'weight', color: 'c3' }], { xRange: [0, Math.max(0.5, t / 1000)], yRange: [rMin - rPad, rMax + rPad], hlines: [{ y: state.w0, label: 'w0' }] });
+    const boundLabel = state.bound === 'no_bound' ? ' (nominal)' : '';
+    weightPlot.draw([{ x: runX, y: runY, label: 'weight', color: 'c3' }], { xRange: [0, Math.max(0.5, t / 1000)], yRange: [rMin - rPad, rMax + rPad], hlines: [{ y: state.w0, label: 'w0' }, { y: state.w_min, label: 'w_min' + boundLabel }, { y: state.w_max, label: 'w_max' + boundLabel }] });
   }
 
   function onFrame(rt) {
@@ -433,10 +428,29 @@ export function mount(root, ui) {
   ui.note(notes, `STDP changes a synapse weight depending on the timing of pre- and post-synaptic spikes. If the pre neuron fires just before the post neuron (causal pairing) the weight is potentiated; if the post fires first (anti-causal) it is depressed. The hero is a pairing timeline: the top lane is the pre neuron, the bottom lane the post neuron, over a ±60 ms window around the current pairing. Each spike is a tick; the curve under each lane is that neuron's real trace; the double-arrow is Δt = t_post − t_pre. At the second spike of the pair the rule reads the OTHER neuron's trace (the dot) and changes the weight by the labelled amount; the bar between the lanes is the synapse (thickness and opacity follow w).`);
   ui.equation(notes, `<var>dw</var> = <var>a</var><sub>+</sub>·<var>pre_trace</var>·<var>post_spike</var> − <var>a</var><sub>−</sub>·<var>pre_spike</var>·<var>post_trace</var>`);
   ui.note(notes, `The traces decay with time constant tau_s (ms); the weight is dimensionless (a.u.). The window curve simulates single spike pairs to show dw versus the timing offset. With <b>Sweep Δt</b> on, each pairing uses the next offset from −40 to +40 ms in 5 ms steps and the measured Δw is added as a dot, so the window is built from measurements (the classic Bi & Poo 1998 experiment). ML analogy: this is like a Hebbian "fire together, wire together" update, but gated by precise timing. The analogy breaks because classical Hebbian learning uses rates, not spike timing, and has no depression term.`);
-  ui.note(notes, `CoNeX's SimpleSTDP takes a_plus and a_minus as required arguments (no defaults), so this plate chooses them. The default a_minus = 1.05 * a_plus follows the classic asymmetric window of Song, Miller & Abbott (2000, Nat. Neurosci. 3:919), where depression slightly exceeds potentiation (A-/A+ = 1.05); with the older a_minus = 0.002 the depression was 5x weaker than the potentiation and the weight barely fell.`);
-  ui.code(notes, () => `from conex import SimpleSTDP, PreTrace, PostTrace, PreSpikeCatcher, PostSpikeCatcher
-SimpleSTDP(a_plus=${state.a_plus}, a_minus=${state.a_minus}, w_min=${state.w_min}, w_max=${state.w_max},
-           positive_bound="${state.bound}", negative_bound="${state.bound}")
-PreTrace(tau_s=${state.tau_s}); PostTrace(tau_s=${state.tau_s})`);
+  ui.note(notes, `CoNeX's SimpleSTDP takes a_plus and a_minus as required arguments (no defaults), so this plate chooses them. The default a_minus = 1.05 * a_plus follows the classic asymmetric window of Song, Miller & Abbott (2000, Nat. Neurosci. 3:919), where depression slightly exceeds potentiation (A-/A+ = 1.05). The default bound is <b>no_bound</b>: CoNeX does not clamp the weight, so w_min/w_max are only <i>nominal</i> (the weight can leave [0, 1]); switch the bound to hard_bound or soft_bound to actually confine it.`);
+  ui.code(notes, () => `import torch
+from pymonntorch import NeuronGroup, SynapseGroup, Network
+from conex.behaviors.neurons import NeuronAxon
+from conex.behaviors.synapses import (SynapseInit, WeightInitializer, SimpleDendriticInput,
+    PreSpikeCatcher, PostSpikeCatcher, PreTrace, PostTrace, SimpleSTDP)
+from conex.behaviors.network import TimeResolution
+
+net = Network(synapse_mode="SxD")
+net.add_behavior(0, TimeResolution(dt=1.0))
+pre = NeuronGroup(size=1, net=net, tag="pre", behavior=[NeuronAxon()])
+post = NeuronGroup(size=1, net=net, tag="post", behavior=[NeuronAxon()])
+SynapseGroup(net=net, src=pre, dst=post, tag="Proximal", behavior=[
+    SynapseInit(), WeightInitializer(mode=${state.w0}), SimpleDendriticInput(current_coef=1),
+    PreSpikeCatcher(), PostSpikeCatcher(), PreTrace(tau_s=${state.tau_s}), PostTrace(tau_s=${state.tau_s}),
+    SimpleSTDP(a_plus=${state.a_plus}, a_minus=${state.a_minus}, w_min=${state.w_min}, w_max=${state.w_max},
+               positive_bound="${state.bound}", negative_bound="${state.bound}")])
+net.initialize(info=False)
+syn = net.SynapseGroups[0]
+for t in range(20):  # one causal pairing: pre at t=0, post at t=${state.offset}
+    pre.spikes = torch.tensor([1 if t == 0 else 0], dtype=torch.bool)
+    post.spikes = torch.tensor([1 if t == ${state.offset} else 0], dtype=torch.bool)
+    net.simulate_iteration()
+print("weight after one causal pairing:", float(syn.weights.item()))`);
   return { destroy() { if (liveHandle) liveHandle.pause(); } };
 }

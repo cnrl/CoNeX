@@ -40,14 +40,17 @@ PHYS_SHARED = dict(R=0.5, threshold=0.0, v_rest=-70.0, delta=2.0, theta_rh=-50.0
 PHYS_LIF = dict(R=0.5, threshold=-50.0, tau=20.0, v_reset=-55.0, v_rest=-70.0)
 PHYS_DT = 0.1
 # Table 6.1 rows: CoNeX names alpha=a, beta=b, w_tau=tau_w, v_reset=u_r.
+# beta is loaded as b/dt (dt=0.1): CoNeX's Euler step multiplies the adaptation
+# update by dt/w_tau, so each spike raises omega by beta*dt = b (Gerstner's
+# spike kick). This is what makes the named patterns reproduce at dt=0.1.
 TABLE61 = {
-    "Tonic":         dict(tau=20.0, alpha=0.0,  w_tau=30.0,  beta=60.0, v_reset=-55.0, I=65.0),
-    "Adapting":      dict(tau=20.0, alpha=0.0,  w_tau=100.0, beta=5.0,  v_reset=-55.0, I=65.0),
-    "Initial burst": dict(tau=5.0,  alpha=0.5,  w_tau=100.0, beta=7.0,  v_reset=-51.0, I=65.0),
-    "Bursting":      dict(tau=5.0,  alpha=-0.5, w_tau=100.0, beta=7.0,  v_reset=-46.0, I=65.0),
-    "Irregular":     dict(tau=9.9,  alpha=-0.5, w_tau=100.0, beta=7.0,  v_reset=-46.0, I=65.0),
-    "Transient":     dict(tau=10.0, alpha=1.0,  w_tau=100.0, beta=10.0, v_reset=-60.0, I=65.0),
-    "Delayed":       dict(tau=5.0,  alpha=-1.0, w_tau=100.0, beta=10.0, v_reset=-60.0, I=25.0),
+    "Tonic":         dict(tau=20.0, alpha=0.0,  w_tau=30.0,  beta=600.0, v_reset=-55.0, I=65.0),
+    "Adapting":      dict(tau=20.0, alpha=0.0,  w_tau=100.0, beta=50.0,  v_reset=-55.0, I=65.0),
+    "Initial burst": dict(tau=5.0,  alpha=0.5,  w_tau=100.0, beta=70.0,  v_reset=-51.0, I=65.0),
+    "Bursting":      dict(tau=5.0,  alpha=-0.5, w_tau=100.0, beta=70.0,  v_reset=-46.0, I=65.0),
+    "Irregular":     dict(tau=9.9,  alpha=-0.5, w_tau=100.0, beta=70.0,  v_reset=-46.0, I=65.0),
+    "Transient":     dict(tau=10.0, alpha=1.0,  w_tau=100.0, beta=100.0, v_reset=-60.0, I=65.0),
+    "Delayed":       dict(tau=5.0,  alpha=-1.0, w_tau=100.0, beta=100.0, v_reset=-60.0, I=25.0),
 }
 
 

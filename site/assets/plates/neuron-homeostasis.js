@@ -37,8 +37,10 @@ export function mount(root, ui) {
 
   const secIn = ui.section(controls, 'Random input (seeded)');
   const cSeed = ui.number(secIn, { key: 'seed', label: 'seed', unit: '', value: 1 });
-  const cIbase = ui.slider(secIn, { key: 'I_base', label: 'I_base', unit: 'pA', min: 0, max: 120, step: 1, value: 40.0 });
-  const cIamp = ui.slider(secIn, { key: 'I_amp', label: 'I_amp', unit: 'pA', min: 0, max: 80, step: 1, value: 5.0 });
+  // I_base 55 pA is above the LIF rheobase (40 pA) so both modes keep firing;
+  // I_amp 10 pA spreads the group across the firing range.
+  const cIbase = ui.slider(secIn, { key: 'I_base', label: 'I_base', unit: 'pA', min: 0, max: 120, step: 1, value: 55.0 });
+  const cIamp = ui.slider(secIn, { key: 'I_amp', label: 'I_amp', unit: 'pA', min: 0, max: 80, step: 1, value: 10.0 });
 
   const secH = ui.section(controls, 'Homeostasis');
   const cType = ui.select(secH, {
@@ -53,7 +55,10 @@ export function mount(root, ui) {
   const cWin = ui.slider(secH, { key: 'window_size', label: 'window_size', unit: 'steps', min: 100, max: 5000, step: 100, value: 1000 });
   const cUpd = ui.slider(secH, { key: 'updating_rate', label: 'updating_rate', unit: 'mV', min: 0, max: 1, step: 0.01, value: 0.2 });
   const cDecay = ui.slider(secH, { key: 'decay_rate', label: 'decay_rate', unit: '', min: 0.5, max: 1, step: 0.01, value: 1.0 });
-  const cTarget = ui.slider(secH, { key: 'target_voltage', label: 'target_voltage', unit: 'mV', min: -70, max: -40, step: 0.5, value: -60.0 });
+  // target_voltage near threshold (-52.5 mV): the voltage rule is an undamped
+  // integrator, so it only stays bounded AND firing when the target sits just
+  // below threshold. Too low silences the group; too high runs v away.
+  const cTarget = ui.slider(secH, { key: 'target_voltage', label: 'target_voltage', unit: 'mV', min: -70, max: -40, step: 0.5, value: -52.5 });
   const cEta = ui.slider(secH, { key: 'eta_ip', label: 'eta_ip', unit: '1/step', min: 0, max: 0.01, step: 0.0005, value: 0.001 });
 
   function params() {
@@ -142,13 +147,15 @@ export function mount(root, ui) {
   each with its own moving threshold marker, and a live rate meter against the target.`);
   ui.equation(notes, `activity: <var>threshold</var> ← <var>threshold</var> + <var>activities</var>·<var>updating_rate</var> (every <var>window_size</var> steps)<br>
   voltage: <var>exhaustion</var> += (<var>v</var>−band)·<var>eta_ip</var>, &nbsp; <var>v</var> ← <var>v</var> − <var>exhaustion</var>`);
-  ui.note(notes, `The rate meter shows the group firing rate (Hz) over the last 100 ms; the dashed line is the
-  target rate. The circles flash coral on a spike; the small tick on each circle is that neuron's current
-  threshold (activity-based) or its voltage (voltage-based), so you can watch the control variable move
-  to bring the rate to the target. The defaults aim for a cortical rate (~10 Hz): 1 spike per 100 ms
-  window. The input (I_base 40 pA, I_amp 5 pA) is chosen so the starting rate is about 2× the target
-  (~20 Hz); with R at the neuron default (0.5 GOhm) the threshold then settles within a couple of mV of
-  the initial −50 mV, so it stays physiological. ML analogy: this is like a learning-rate / weight-decay
+  ui.note(notes, `The rate meter shows the group firing rate (Hz) over the last 100 ms. In <b>activity</b>
+  mode the dashed line is the target <i>rate</i> (10 Hz by default); the threshold tick on each circle
+  rises to pull the rate down to it. In <b>voltage</b> mode the target is a <i>voltage</i> (−52.5 mV by
+  default), marked by the coral dashed tick on the first circle; the rule pushes each neuron's v toward
+  it, so the rate stays high but v is held near the target. The circles flash coral on a spike; the
+  ochre tick is that neuron's current threshold (activity) or voltage (voltage).
+  The input (I_base 55 pA, I_amp 10 pA) is above the LIF rheobase (40 pA) so both modes keep firing.
+  The voltage rule is an undamped integrator, so its target must sit just below threshold: too low
+  silences the group, too high drives v away. ML analogy: this is like a learning-rate / weight-decay
   loop that keeps activation levels in a healthy range; the analogy breaks because it is a slow, local,
   activity-driven rule with no error signal or label.`);
   ui.code(notes, () => codeSnippet());
@@ -208,6 +215,19 @@ export function mount(root, ui) {
         ctx.fillStyle = pal.ochre; ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
         ctx.fillText(`${th.toFixed(1)} mV`, cx + rad + 12, ty - 3);
+        // In voltage mode the target is a voltage: mark it on the same scale so
+        // the student sees the control variable (v) being pulled toward it.
+        if (type === 'voltage') {
+          const tgt = cTarget.get();
+          const tFrac = Math.max(0, Math.min(1, (tgt - cLo) / (cHi - cLo)));
+          const tyy = cy + rad - tFrac * 2 * rad;
+          ctx.strokeStyle = pal.coral; ctx.lineWidth = 2; ctx.setLineDash([3, 2]);
+          ctx.beginPath(); ctx.moveTo(cx - rad - 4, tyy); ctx.lineTo(cx + rad + 4, tyy); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = pal.coral; ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+          ctx.fillText(`target ${tgt.toFixed(1)} mV`, cx + rad + 12, tyy + 2);
+        }
       }
       ctx.fillStyle = pal.muted; ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'center'; ctx.textBaseline = 'top';
@@ -264,11 +284,16 @@ export function mount(root, ui) {
     const type = cType.get();
     const target = type === 'activity' ? cARate.get() / (cWin.get() * DT / 1000) : 0;
     const curRate = rateRing.length ? rateRing[rateRing.length - 1].rate : 0;
+    // Adaptive y range: the voltage rule can drive the group to high rates, so
+    // scale to the window's actual peak (not a fixed 50 Hz) or the trace clips.
+    let peak = 0;
+    for (const r of rateRing) if (r.rate > peak) peak = r.rate;
+    const yTop = Math.max(target * 3, 50, peak * 1.15);
     drawHero();
     const xs = rateRing.map((r) => r.t);
     const ys = rateRing.map((r) => r.rate);
     figRate.draw([{ x: xs, y: ys, label: 'firing rate', color: 'c1', style: 'line' }],
-      { xRange: [t - WINDOW, t], hlines: type === 'activity' ? [{ y: target, label: 'target' }] : [], yRange: [0, Math.max(target * 3, 50)] });
+      { xRange: [t - WINDOW, t], hlines: type === 'activity' ? [{ y: target, label: 'target' }] : [], yRange: [0, yTop] });
     const spikes = spikeRing.map((s) => [s.t, s.j]);
     figRaster.draw(spikes, SIZE, t, { xRange: [t - WINDOW, t] });
     hero.narration(homeostasisNarration({ rate: curRate, target, mode: type }));

@@ -469,10 +469,13 @@ export function plot(parent, { height = 260, xLabel = 'x', yLabel = 'y', xUnit =
         }
       } else if (s.style === 'bars') {
         const bw = Math.max(1, (ax.x1 - ax.x0) / s.x.length * 0.8);
+        // baseline at y=0, clamped to the plot so a range that does not cross
+        // zero still draws bars from the bottom edge
+        const baseY = Math.min(ax.y0, Math.max(ax.y1, ax.sy(0)));
         for (let i = 0; i <= lastIdx; i++) {
           const px = ax.sx(s.x[i]);
           const py = ax.sy(s.y[i]);
-          ctx.fillRect(px - bw / 2, Math.min(py, ax.y0), bw, Math.abs(ax.y0 - py));
+          ctx.fillRect(px - bw / 2, Math.min(py, baseY), bw, Math.abs(baseY - py));
         }
       } else {
         ctx.beginPath();
@@ -617,11 +620,12 @@ export function raster(parent, { height = 200, xLabel = 'time', xUnit = 'ms' }) 
 export function heatmap(parent, { rows, cols, label = '', height = 200, colorBar = false }) {
   const st = makeCanvas(parent, height);
   const M = { left: 48, right: 12, top: 8, bottom: 34 };
+  const defRows = rows, defCols = cols, defLabel = label;
   let last = null;
 
   function render() {
     if (!last) return;
-    const { values, min, max } = last;
+    const { values, min, max, rows, cols, label } = last;
     const w = st.width, h = st.height;
     const ctx = st.ctx;
     const pal = PALETTES[theme];
@@ -681,8 +685,10 @@ export function heatmap(parent, { rows, cols, label = '', height = 200, colorBar
   ui.onTheme(render);
 
   return {
-    draw(values, { min, max } = {}) {
-      last = { values, min, max };
+    draw(values, { min, max, rows, cols, label } = {}) {
+      // rows/cols/label may change per draw (e.g. a connection pattern whose
+      // shape depends on the selected type); fall back to the creation values
+      last = { values, min, max, rows: rows ?? defRows, cols: cols ?? defCols, label: label ?? defLabel };
       render();
     },
   };

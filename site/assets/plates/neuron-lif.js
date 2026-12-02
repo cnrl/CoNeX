@@ -288,13 +288,20 @@ export function mount(root, ui) {
     const ys = ring.map((s) => s.v);
     const ir = lifRheobase(p);
     const vss = p.v_rest + p.R * I;
+    // Include v_ss in the y-range so the steady-state line is always visible
+    // (at the default it sits above the firing range and would otherwise be
+    // off-axis). A little headroom above the top line keeps its label on-canvas.
+    const vLo = Math.min(p.v_reset, p.v_rest);
+    const vHi = Math.max(p.threshold, vss) + 2;
     fig.draw([{ x: xs, y: ys, label: 'v', color: 'c1', style: 'line' }],
-      { xRange: [t - WINDOW, t], hlines: [
+      { xRange: [t - WINDOW, t], yRange: [vLo, vHi], hlines: [
         { y: p.threshold, label: 'threshold' },
         { y: vss, label: 'v_ss (steady state)' },
       ] });
     const iTop = Math.max(I, ir) * 1.1 || 1;
-    figI.draw([{ x: xs, y: ring.map(() => I), label: 'I', color: 'c3', style: 'line' }],
+    // No legend: the line is the flat input current and the y-axis is already
+    // labelled "I (pA)"; a legend here would overlap the I_rheo label.
+    figI.draw([{ x: xs, y: ring.map(() => I), label: '', color: 'c3', style: 'line' }],
       { xRange: [t - WINDOW, t], yRange: [0, iTop], hlines: [{ y: ir, label: 'I_rheo' }] });
 
     hero.narration(lifNarration({ v: state.v, p, I, splashing: splashActive(t, lastSpikeT, 0.5) }));
