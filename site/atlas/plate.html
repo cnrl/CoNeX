@@ -142,6 +142,10 @@
       });
 
       plate.mount(root, ui);
+      // Fire onInput for any control that took a value from the URL hash, now
+      // that the plate's state exists (registerControl set the DOM value
+      // silently so it would not run before mount finished).
+      ui.applyLinkedValues();
     }
 
     function renderPager(entry, catalogs) {

@@ -115,11 +115,24 @@ export function keyedParams() {
   return out;
 }
 
-function registerControl(key, spec, control) {
+// Controls that took a value from the URL hash. registerControl sets the DOM
+// value silently (so the plate's onInput does not run before it has mounted);
+// applyLinkedValues fires each one's onInput once, after mount.
+const linkedControls = [];
+
+function registerControl(key, spec, control, notify) {
   keyedControls.set(key, control);
   const raw = readHash()[key];
   const v = fromHash(raw, spec);
-  if (v !== null) control.set(v, { silent: true });
+  if (v !== null) {
+    control.set(v, { silent: true });
+    if (typeof notify === 'function') linkedControls.push({ control, notify });
+  }
+}
+
+export function applyLinkedValues() {
+  for (const { control, notify } of linkedControls) notify(control.get());
+  linkedControls.length = 0;
 }
 
 function commitControl(key, spec, control) {
@@ -195,7 +208,7 @@ export function slider(parent, { key, label, unit, min, max, step, value, onInpu
     if (onInput) onInput(v);
     listeners.emit(v);
   });
-  if (key) registerControl(key, spec, control);
+  if (key) registerControl(key, spec, control, onInput);
   return control;
 }
 
@@ -232,7 +245,7 @@ export function number(parent, { key, label, unit, value, onInput }) {
     if (onInput) onInput(v);
     listeners.emit(v);
   });
-  if (key) registerControl(key, spec, control);
+  if (key) registerControl(key, spec, control, onInput);
   return control;
 }
 
@@ -270,7 +283,7 @@ export function select(parent, { key, label, options, value, onInput }) {
     if (onInput) onInput(input.value);
     listeners.emit(input.value);
   });
-  if (key) registerControl(key, spec, control);
+  if (key) registerControl(key, spec, control, onInput);
   return control;
 }
 
@@ -303,7 +316,7 @@ export function toggle(parent, { key, label, value, onInput }) {
     if (onInput) onInput(input.checked);
     listeners.emit(input.checked);
   });
-  if (key) registerControl(key, spec, control);
+  if (key) registerControl(key, spec, control, onInput);
   return control;
 }
 
@@ -1174,6 +1187,6 @@ const ui = {
   plot, raster, heatmap, canvas, hero, narration, tryThis, fitText,
   note, equation, code,
   rng, color, onTheme, animate, player, live, ease,
-  setTheme, getTheme, keyedParams,
+  setTheme, getTheme, keyedParams, applyLinkedValues,
 };
 export default ui;
